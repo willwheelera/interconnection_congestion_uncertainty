@@ -74,7 +74,11 @@ DRY_RUN = False           # True prints the sbatch commands instead of submittin
 # enumerating.  Each law is a resumable chain that self-stops at MCMC_MAX_HOURS -- set a
 # little under SWEEP_TIME so the checkpoint is written before Slurm kills the job.  The
 # laws must be built first, locally: `python -m src.sampling.build_laws_mcmc --case <name>`.
-SAMPLE_LAWS = ["mrf_cobuild_r010"]
+# SAMPLE_OUT_NAMES gives a law's results folder where it must not be the law name: the old
+# 8.6M-draw bernoulli run (no lambda / signed duals) lives in mcmc/bernoulli with a resumable
+# state.json, so the matching iid run for the LMP comparison goes to mcmc/bernoulli_lmp.
+SAMPLE_LAWS = ["mrf_cobuild_r010", "bernoulli"]
+SAMPLE_OUT_NAMES = {"bernoulli": "bernoulli_lmp"}
 MCMC_MAX_HOURS = 0.8
 MCMC_ROUNDS = 160         # rounds of --chains (256) draws each: 40,960 exact draws
 MCMC_TIME = "1:00:00"     # per link, the sampling jobs only
@@ -185,11 +189,11 @@ def submit_mcmc(case, depend):
     """
     screened = ["--screened"] if SCREENED else []
     for law in SAMPLE_LAWS:
-        args = ["--law", law, "--max-hours", str(MCMC_MAX_HOURS),
+        args = ["--law", law, "--out-name", SAMPLE_OUT_NAMES.get(law, law), "--max-hours", str(MCMC_MAX_HOURS),
                 "--rounds", str(MCMC_ROUNDS), *screened]
         link, kind = depend, "afterok"
         for _ in range(LINKS):
-            link = sbatch(f"mcmc-{law}-{case.name}", "src.sampling.mcmc_sweep", case,
+            link = sbatch(f"mcmc-{SAMPLE_OUT_NAMES.get(law, law)}-{case.name}", "src.sampling.mcmc_sweep", case,
                           MCMC_TIME, depend=link, kind=kind, args=args)
             kind = "afterany"
 

@@ -34,6 +34,9 @@ Output, under `results/<case>/mcmc/<law>/`:
     state.json                     the checkpoint: X (B x ngen), RNG state, next round, meta
     duals/part_XXXXXXXX.parquet    round, chain, n_on, constraint, mu   (snapshot-averaged)
     snapmax/part_XXXXXXXX.parquet  round, chain, n_on, snapshot, max_mu, ... , load_shed_mw
+    snapdual/part_XXXXXXXX.parquet round, chain, snapshot, constraint, mu_signed
+    lam/part_XXXXXXXX.parquet      round, chain, snapshot, lam   (system energy price;
+        with snapdual, any bus LMP via `model.lmp_reconstruct.reconstruct_lmp`)
     configs/part_XXXXXXXX.parquet  round, chain, n_on, bits            (np.packbits of the row)
 
 Usage:
@@ -64,16 +67,18 @@ DUAL_COLUMNS = ["round", "chain", "n_on", "constraint", "mu"]
 SNAP_COLUMNS = ["round", "chain", "n_on", "snapshot", "max_mu", "max_line",
                 "max_overload_mw", "overload_line", "load_shed_mw"]
 CFG_COLUMNS = ["round", "chain", "n_on", "bits"]
+SNAPDUAL_COLUMNS = ["round", "chain", "snapshot", "constraint", "mu_signed"]
+LAM_COLUMNS = ["round", "chain", "snapshot", "lam"]
 
 
 def make_rows(round_idx, chunk, results, _pw):
-    """(dual, snapmax, config) rows for one solved batch, keyed by (round, chain).
+    """(dual, snapmax, config, snapdual, lam) rows for one solved batch, keyed by (round, chain).
 
     The snapshot-parallel counterpart of `enumerate_configs.snapshot_rows`, but a chain index
     and a packed bit vector stand in for the int64 config id (which overflows at this ngen).
     """
     averages, per_snapshot = results
-    duals, snaps, cfgs = [], [], []
+    duals, snaps, cfgs, sdual, lams = [], [], [], [], []
     for chain, (cfg, avg, snaps_r) in enumerate(zip(chunk, averages, per_snapshot)):
         n_on = int(np.sum(cfg))
         for con, mu in (avg or {"none": 0.0}).items():
@@ -81,15 +86,19 @@ def make_rows(round_idx, chunk, results, _pw):
         for r in snaps_r:
             snaps.append((round_idx, chain, n_on, r.snapshot, r.max_mu, r.max_line,
                           r.max_overload_mw, r.overload_line, r.load_shed_mw))
+            lams.append((round_idx, chain, r.snapshot, r.lam))
+            sdual.extend((round_idx, chain, r.snapshot, con, mu)
+                         for con, mu in r.signed_mu.items())
         cfgs.append((round_idx, chain, n_on, np.packbits(cfg).tobytes()))
-    return duals, snaps, cfgs
+    return duals, snaps, cfgs, sdual, lams
 
 
 def write_round(out_dir, round_idx, rows):
-    """Write one round's three part files, named by the round so a redo overwrites in place."""
-    duals, snaps, cfgs = rows
+    """Write one round's five part files, named by the round so a redo overwrites in place."""
+    duals, snaps, cfgs, sdual, lams = rows
     for kind, data, cols in [("duals", duals, DUAL_COLUMNS), ("snapmax", snaps, SNAP_COLUMNS),
-                             ("configs", cfgs, CFG_COLUMNS)]:
+                             ("configs", cfgs, CFG_COLUMNS),
+                             ("snapdual", sdual, SNAPDUAL_COLUMNS), ("lam", lams, LAM_COLUMNS)]:
         d = out_dir / kind
         d.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(data, columns=cols).to_parquet(d / f"part_{round_idx:08d}.parquet")
@@ -149,7 +158,7 @@ def per_law_case(case, out_dir):
 
 def run(case, law_name, args):
     """Advance and solve rounds until the round cap or the wall-time budget, checkpointing each."""
-    out_dir = case.results_dir / "mcmc" / law_name
+    out_dir = case.results_dir / "mcmc" / (args.out_name or law_name)
     out_dir.mkdir(parents=True, exist_ok=True)
     if args.screened:
         case = per_law_case(case, out_dir)
@@ -183,6 +192,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", required=True, help="a registered sample-only case name")
     parser.add_argument("--law", default="mrf_cobuild", help="a stored nominal law name")
+    parser.add_argument("--out-name", default=None,
+                        help="results folder under mcmc/ (default: the law name); a distinct "
+                             "name starts a new run beside an existing one")
     parser.add_argument("--chains", type=int, default=256, help="parallel Gibbs chains == batch")
     parser.add_argument("--thin", type=int, default=10, help="Gibbs sweeps between solves")
     parser.add_argument("--warmup", type=int, default=100, help="burn-in sweeps on a fresh start")
