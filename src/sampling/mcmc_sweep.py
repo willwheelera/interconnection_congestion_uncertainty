@@ -55,7 +55,7 @@ import pandas as pd
 
 from src.cases import registry
 from src.model import evaluator
-from src.sampling.distributions import STRUCTURED_NAMES, case_dist
+from src.sampling.distributions import EXACT_NAMES, case_dist
 from src.sampling.mrf import gibbs_sweep, _sigmoid
 from src.sampling.structured_sampling import sample_structured
 from src.sweeps.enumerate_configs import solve_chunk
@@ -154,7 +154,7 @@ def run(case, law_name, args):
     if args.screened:
         case = per_law_case(case, out_dir)
     mrf = case_dist(case, law_name)
-    exact = law_name in STRUCTURED_NAMES
+    exact = law_name in EXACT_NAMES
     groups = case.candidate_groups()
     X, rng, start = load_or_init(out_dir, case.ngen, args.chains, args.warmup,
                                  mrf.h, mrf.J, args.seed, exact)

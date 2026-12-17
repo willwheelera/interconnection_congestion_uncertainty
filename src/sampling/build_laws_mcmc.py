@@ -33,13 +33,15 @@ import argparse
 import numpy as np
 
 from src.cases.registry import get_cases
-from src.sampling.distributions import GROUP_COUPLING, cobuild_coupling, substitute_coupling
+from src.sampling.cobuild_correlation import block_pair_corr, solve_coupling
+from src.sampling.distributions import (COBUILD_VARIANTS, block_c, GROUP_COUPLING, cobuild_coupling,
+                                       substitute_coupling)
 from src.sampling.law_store import save_law
 from src.sampling.mrf import MarkovRandomField
 from src.sampling.structured_calibration import calibrate_structured_field, structured_marginals
 from src.sampling.structured_sampling import sample_structured
 
-LAWS = ["bernoulli", "mrf_cobuild", "mrf_substitute"]
+LAWS = ["bernoulli", "mrf_cobuild", "mrf_substitute"]   # default set; COBUILD_VARIANTS are built by name
 CHECK_DRAWS = 20000                 # exact iid draws the within-block correlation is measured on
 
 
@@ -60,6 +62,12 @@ def within_block_corr(X, groups):
     return (float(vals.mean()), float(vals.max())) if len(vals) else (0.0, 0.0)
 
 
+def exact_mean_corr(h, groups, c, ref_block):
+    """Exact mean within-group pair correlation of a cobuild field h, by block enumeration."""
+    r = np.concatenate([block_pair_corr(h[g], block_c(c, len(g), ref_block)) for g in groups])
+    return float(r.mean())
+
+
 def build_law(name, p, groups, ngen, c, ref_block, seed):
     """Calibrate one law's field to the marginals p under its block-scaled coupling.
 
@@ -69,6 +77,9 @@ def build_law(name, p, groups, ngen, c, ref_block, seed):
     and the within-block correlations are measured on an exact iid draw.  Returns the MRF, its
     stored record, and the max marginal error.
     """
+    if name in COBUILD_VARIANTS:                 # a cobuild law at its own fixed coupling
+        target = COBUILD_VARIANTS[name]
+        name, c = "mrf_cobuild", round(solve_coupling(p, groups, ngen, ref_block, target), 3)
     J = coupling_matrix(name, groups, p, ngen, c, ref_block)
     if name == "bernoulli":
         h, realized = np.log(p / (1 - p)), p.copy()
@@ -80,6 +91,8 @@ def build_law(name, p, groups, ngen, c, ref_block, seed):
     record = {"p_target": p.tolist(), "p_exact": realized.tolist(),
               "groups": groups, "coupling": (None if name == "bernoulli" else c),
               "ref_block": ref_block, "mean_abs_corr": mean_corr, "max_abs_corr": max_corr}
+    if name == "mrf_cobuild":
+        record["exact_mean_corr"] = exact_mean_corr(h, groups, c, ref_block)
     return MarkovRandomField(h, J), record, float(np.abs(realized - p).max())
 
 

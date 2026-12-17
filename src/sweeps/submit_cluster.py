@@ -54,7 +54,7 @@ PARTITION = "general"
 # More than one worker per snapshot costs a little dual accuracy on non-peak constraints
 # -- see the reproducibility note in src/README.md -- so set this to 8 to avoid it.
 CPUS = 40
-LINKS = 2                 # chained sweep jobs per case, each continuing the last
+LINKS = 1                 # chained sweep jobs per case, each continuing the last
 
 # Walltimes.  Only the sweep is long, and an inflated request costs queue priority for
 # nothing.  Preparation is 840 configurations x the case's snapshots against the full N-1
@@ -71,8 +71,10 @@ DRY_RUN = False           # True prints the sbatch commands instead of submittin
 # enumerating.  Each law is a resumable chain that self-stops at MCMC_MAX_HOURS -- set a
 # little under SWEEP_TIME so the checkpoint is written before Slurm kills the job.  The
 # laws must be built first, locally: `python -m src.sampling.build_laws_mcmc --case <name>`.
-SAMPLE_LAWS = ["bernoulli", "mrf_cobuild", "mrf_substitute"]
-MCMC_MAX_HOURS = 29.0
+SAMPLE_LAWS = ["mrf_cobuild_r010"]
+MCMC_MAX_HOURS = 0.8
+MCMC_ROUNDS = 160         # rounds of --chains (256) draws each: 40,960 exact draws
+MCMC_TIME = "1:00:00"     # per link, the sampling jobs only
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -180,11 +182,12 @@ def submit_mcmc(case, depend):
     """
     screened = ["--screened"] if SCREENED else []
     for law in SAMPLE_LAWS:
-        args = ["--law", law, "--max-hours", str(MCMC_MAX_HOURS), *screened]
+        args = ["--law", law, "--max-hours", str(MCMC_MAX_HOURS),
+                "--rounds", str(MCMC_ROUNDS), *screened]
         link, kind = depend, "afterok"
         for _ in range(LINKS):
             link = sbatch(f"mcmc-{law}-{case.name}", "src.sampling.mcmc_sweep", case,
-                          SWEEP_TIME, depend=link, kind=kind, args=args)
+                          MCMC_TIME, depend=link, kind=kind, args=args)
             kind = "afterany"
 
 
@@ -210,7 +213,7 @@ def main():
             continue
         if case.sample_only:
             print(f"  sample-only: MCMC over {SAMPLE_LAWS}, {LINKS} links of "
-                  f"{SWEEP_TIME} (<= {MCMC_MAX_HOURS} h each) per law")
+                  f"{MCMC_TIME} ({MCMC_ROUNDS} rounds, <= {MCMC_MAX_HOURS} h each) per law")
             submit_mcmc(case, prepare(case))
             continue
         if TEST:

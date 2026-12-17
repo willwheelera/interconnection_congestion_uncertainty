@@ -9,6 +9,8 @@ parametrizations under comparison:
   - mrf_cobuild    : a technology's candidates build together or not at all.
   - mrf_substitute : each technology's near-certain candidate crowds out the rest of its
                      class, which in turn build together.
+  - mrf_cobuild_r010 : mrf_cobuild with the coupling solved so the exact mean within-group
+                     pairwise correlation is 0.10 (mrf_cobuild at 2.0 gives about 0.46).
 
 Every law is built in two steps, marginals first and coupling second.  `marginal_vector`
 fixes the per-generator marginals -- a vector p (the calibrated Texas queue) as given, a
@@ -44,12 +46,17 @@ STRUCTURED_NAMES = ["mrf_cobuild", "mrf_substitute"]   # couple within the queue
 DIST_LABEL = {                      # display name of every law, shared by the figures
     "bernoulli": "Bernoulli", "mrf_a": "MRF-all",
     "mrf_cobuild": "MRF-co", "mrf_substitute": "MRF-sub",
+    "mrf_cobuild_r010": "MRF-co (r=0.10)",
 }
 P_STD = 0.15                        # marginal spread shared by every law
 COUPLINGS = {                       # (mean, std) of the Gaussian pair coefficients J
     "bernoulli": (0.0, 0.0),
     "mrf_a": (0.0, 2.00),           # zero mean -> mixed-sign, strong frustration
 }
+COBUILD_VARIANTS = {                # cobuild laws named by their target exact mean within-group
+    "mrf_cobuild_r010": 0.10,       # correlation; the coupling is solved for it at build time
+}                                   # (cobuild_correlation.solve_coupling)
+EXACT_NAMES = STRUCTURED_NAMES + list(COBUILD_VARIANTS)   # drawn iid by the count collapse
 GROUP_COUPLING = 2.0                # pair coefficient magnitude of the structured laws
 
 
