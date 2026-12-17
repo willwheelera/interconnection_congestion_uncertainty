@@ -62,18 +62,28 @@ MAX_VIOLATIONS_PER_ITERATION = 200
 RELIEF_ACTIVE_TOL_MW = 0.05
 
 
+def extract_signed_mu(m, base_mva: float) -> dict[str, float]:
+    """{constraint_id: signed dual / baseMVA} for every binding base and post-contingency limit."""
+    duals = {}
+    for bn, con in m.ineq_pf_branch_thermal_bounds.items():
+        mu = (m.dual.get(con, 0.0) or 0.0) / base_mva
+        if abs(mu) > 1e-6:
+            duals[f"base:{bn}"] = mu
+    for (cn, bn), con in m.ineq_pf_contingency_branch_thermal_bounds.items():
+        mu = (m.dual.get(con, 0.0) or 0.0) / base_mva
+        if abs(mu) > 1e-6:
+            duals[f"ctg:{cn}:{bn}"] = mu
+    return duals
+
+
 def extract_mu(m, base_mva: float) -> dict[str, float]:
     """{constraint_id: mu} for every binding base and post-contingency thermal limit."""
-    mus = {}
-    for bn, con in m.ineq_pf_branch_thermal_bounds.items():
-        mu = abs(m.dual.get(con, 0.0) or 0.0) / base_mva
-        if mu > 1e-6:
-            mus[f"base:{bn}"] = mu
-    for (cn, bn), con in m.ineq_pf_contingency_branch_thermal_bounds.items():
-        mu = abs(m.dual.get(con, 0.0) or 0.0) / base_mva
-        if mu > 1e-6:
-            mus[f"ctg:{cn}:{bn}"] = mu
-    return mus
+    return {k: abs(v) for k, v in extract_signed_mu(m, base_mva).items()}
+
+
+def energy_price(m, base_mva: float) -> float:
+    """System energy price lambda ($/MWh): the dual of the system power balance."""
+    return float(m.dual[m.eq_p_balance]) / base_mva
 
 
 class PersistentModel:
@@ -106,7 +116,9 @@ class PersistentModel:
                      set_instance=False)
         _lazy_ptdf_dcopf_model_solve_loop(self.m, self.md, self.solver, solver_tee=False)
         self.enforcer.enforce(self.m, self.solver)
-        return extract_mu(self.m, self.base_mva)
+        self.signed_mu = extract_signed_mu(self.m, self.base_mva)
+        self.lam = energy_price(self.m, self.base_mva)
+        return {k: abs(v) for k, v in self.signed_mu.items()}
 
     def load_shed(self) -> float:
         """System-wide fallback shed at the current solution (MW)."""

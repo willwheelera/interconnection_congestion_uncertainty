@@ -24,7 +24,11 @@ plus the secondary cache that records what the recipe's relief mechanisms had to
 one schema whatever the parallel axis:
 
     <out>/snapmax_cache/part_XXXXXXXX.parquet   id, n_on, snapshot, max_mu, max_line,
-        max_overload_mw, overload_line, load_shed_mw
+        max_overload_mw, overload_line, load_shed_mw, lam
+    <out>/snapdual_cache/part_XXXXXXXX.parquet  id, snapshot, constraint, mu_signed
+        (snapshot-parallel cases only: every binding signed dual of every snapshot,
+        before averaging; with `lam`, the system energy price, any bus's LMP is
+        `model.lmp_reconstruct.reconstruct_lmp`)
 
 For a snapshot-parallel case there is one row per (configuration, snapshot), holding that
 single hour's peak mu *before* averaging -- the quantity that compares against real
@@ -63,7 +67,8 @@ MAX_AUGMENT_ROUNDS = 10  # redos one chunk may take before the contingency set s
 
 MU_COLUMNS = ["id", "n_on", "constraint", "mu"]
 SNAPMAX_COLUMNS = ["id", "n_on", "snapshot", "max_mu", "max_line",
-                   "max_overload_mw", "overload_line", "load_shed_mw"]
+                   "max_overload_mw", "overload_line", "load_shed_mw", "lam"]
+SNAPDUAL_COLUMNS = ["id", "snapshot", "constraint", "mu_signed"]
 
 
 def powers(ngen):
@@ -88,21 +93,22 @@ def config_bits(mode, ngen, n, probs, k, seed):
 
 
 def snapshot_rows(chunk, results, pw):
-    """(long dual rows, snapmax rows) for one chunk from a snapshot-parallel evaluator."""
+    """(averaged dual rows, snapmax rows, per-snapshot signed dual rows) for one chunk."""
     averages, per_snapshot = results
-    rows, aux = [], []
+    rows, aux, snapdual = [], [], []
     for cfg, avg, snaps in zip(chunk, averages, per_snapshot):
         cid, n_on = int(cfg @ pw), int(cfg.sum())
         for con, mu in (avg or {"none": 0.0}).items():
             rows.append((cid, n_on, con, mu))
         for r in snaps:
             aux.append((cid, n_on, r.snapshot, r.max_mu, r.max_line,
-                        r.max_overload_mw, r.overload_line, r.load_shed_mw))
-    return rows, aux
+                        r.max_overload_mw, r.overload_line, r.load_shed_mw, r.lam))
+            snapdual.extend((cid, r.snapshot, con, mu) for con, mu in r.signed_mu.items())
+    return rows, aux, snapdual
 
 
 def config_rows(chunk, results, pw):
-    """(long dual rows, snapmax rows) for one chunk from a config-parallel evaluator.
+    """(dual rows, snapmax rows, no per-snapshot rows) for one chunk from a config-parallel evaluator.
 
     Same snapmax schema as the snapshot-parallel path, with `snapshot` null: a
     single-load-level case has exactly one implicit snapshot."""
@@ -113,8 +119,8 @@ def config_rows(chunk, results, pw):
             rows.append((cid, n_on, con, mu))
         con, mu = max(mus.items(), key=lambda kv: kv[1], default=("none", 0.0))
         line, mw = max(overload.items(), key=lambda kv: kv[1], default=("none", 0.0))
-        aux.append((cid, n_on, None, mu, con, mw, line, shed))
-    return rows, aux
+        aux.append((cid, n_on, None, mu, con, mw, line, shed, float('nan')))
+    return rows, aux, []
 
 
 def solve_chunk(case, target, chunk, make_rows, pw, tag):
@@ -151,17 +157,27 @@ def sweep(case, target, bits, out_dir):
     make_rows = snapshot_rows if case.parallel == "snapshot" else config_rows
     aux_columns = SNAPMAX_COLUMNS
     mu_dir, aux_dir = out_dir / "mu_cache", out_dir / "snapmax_cache"
-    mu_dir.mkdir(parents=True, exist_ok=True)
-    aux_dir.mkdir(parents=True, exist_ok=True)
+    snap_dir = out_dir / "snapdual_cache"
+    for d in (mu_dir, aux_dir, snap_dir):
+        d.mkdir(parents=True, exist_ok=True)
 
     pw, t0, solved = powers(bits.shape[1]), time.time(), 0
     for start in range(0, len(bits), CHUNK):
         part = mu_dir / f"part_{start:08d}.parquet"
         aux_part = aux_dir / f"part_{start:08d}.parquet"
-        if part.exists() and aux_part.exists():
+        snap_part = snap_dir / f"part_{start:08d}.parquet"
+        if part.exists() and aux_part.exists() and (snap_part.exists()
+                                                    or case.parallel != "snapshot"):
             continue
         chunk = bits[start:start + CHUNK]
-        rows, aux = solve_chunk(case, target, chunk, make_rows, pw, start)
+        rows, aux, snapdual = solve_chunk(case, target, chunk, make_rows, pw, start)
+        if snapdual:
+            snap_df = pd.DataFrame(snapdual, columns=SNAPDUAL_COLUMNS)
+            snap_df["mu_signed"] = snap_df["mu_signed"].astype("float32")
+            snap_df["snapshot"] = snap_df["snapshot"].astype("category")
+            snap_df["constraint"] = snap_df["constraint"].astype("category")
+            snap_df["id"] = snap_df["id"].astype("int32")
+            snap_df.to_parquet(snap_part)
         pd.DataFrame(rows, columns=MU_COLUMNS).to_parquet(part)
         pd.DataFrame(aux, columns=aux_columns).to_parquet(aux_part)
         solved += len(chunk)

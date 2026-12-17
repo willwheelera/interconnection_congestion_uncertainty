@@ -39,6 +39,8 @@ class SnapshotResult(NamedTuple):
     overload_line: str
     load_shed_mw: float
     relief_buses: set
+    lam: float = float("nan")        # system energy price ($/MWh)
+    signed_mu: dict | None = None    # {constraint: signed dual/baseMVA}, this snapshot only
 
 
 class WorkerError(NamedTuple):
@@ -69,7 +71,8 @@ def _worker(case, snapshot, screened, threads, relief_buses, task_q, result_q):
             mus = pm.solve(config)
             dropped = [v[0] for v in pm.audit_dropped(case.case_file)] if screened else []
             result_q.put((cid, sid, mus, thermal_violations(pm.m, pm.base_mva),
-                          pm.load_shed(), pm.active_relief(), dropped))
+                          pm.load_shed(), pm.active_relief(), dropped,
+                          pm.lam, pm.signed_mu))
     except Exception:
         result_q.put(WorkerError(cid, traceback.format_exc()))
 
@@ -164,7 +167,7 @@ class ConfigParallel(_Pool):
             self.task_q.put((cid, list(cfg)))
         out = [None] * len(configs)
         for _ in range(len(configs)):
-            cid, _sid, mus, overload, shed, relief, dropped = self._next_result()
+            cid, _sid, mus, overload, shed, relief, dropped, _lam, _signed = self._next_result()
             out[cid] = (mus, overload, shed, relief)
             self.discovered.update(dropped)
         return out
@@ -223,13 +226,13 @@ class SnapshotParallel(_Pool):
         totals = defaultdict(lambda: defaultdict(float))
         snap = defaultdict(list)
         for _ in range(len(configs) * n):
-            cid, sid, mus, overload, shed, relief, dropped = self._next_result()
+            cid, sid, mus, overload, shed, relief, dropped, lam, signed = self._next_result()
             self.discovered.update(dropped)
             for k, v in mus.items():
                 totals[cid][k] += v
             con, mu = max(mus.items(), key=lambda kv: kv[1], default=("none", 0.0))
             ov_line, ov_mw = max(overload.items(), key=lambda kv: kv[1], default=("none", 0.0))
-            snap[cid].append(SnapshotResult(sid, mu, con, ov_mw, ov_line, shed, relief))
+            snap[cid].append(SnapshotResult(sid, mu, con, ov_mw, ov_line, shed, relief, lam, signed))
         averages = [{k: v / n for k, v in totals[cid].items()} for cid in range(len(configs))]
         return averages, [snap[cid] for cid in range(len(configs))]
 

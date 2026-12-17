@@ -241,6 +241,9 @@ class Case:
         """
         if self.candidates_file is None:
             return None
+        stored = json.loads(self.candidates_file.read_text()).get("groups")
+        if stored is not None:      # a subset queue keeps the groups it was cut from
+            return stored
         cands = self.candidates()
         if any(c["lat"] is None for c in cands):
             groups: dict = {}
@@ -360,6 +363,11 @@ CASES: dict[str, Case] = {
     # a coupled MRF nominal law (sampling.mcmc_sweep), never swept -- sample_only guards
     # the 1<<ngen enumeration paths against it.
     "activsg2000_v12_levfull": _leveraged("levfull", ngen=195, sample_only=True),
+
+    # A 20-project queue cut from levfull as four whole fuel x county groups (selected by
+    # cases.select_group_subset), so it is enumerable (2^20) yet keeps levfull's groups.  The
+    # groups are stored in its queue.json and read by candidate_groups.
+    "activsg2000_v12_lev20g": _leveraged("lev20g"),
 
     # Incumbent-fleet IEEE queue testbeds: the network's own generators stay online and
     # a queue is added on top, under the same recipe as Texas so the five cases are

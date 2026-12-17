@@ -46,7 +46,10 @@ from src.sweeps.enumerate_configs import CHUNK
 
 # ----------------------------------------------------------------- settings
 
-CASES = ["activsg2000_v12_levfull"]   # registered names; see src/cases/registry.py
+# Both cases are queued by one run: levfull is MCMC-sampled (SAMPLE_LAWS) and lev20g, its
+# 20-project cut, is fully enumerated (2^20 configs, ~3.2 h at MS_PER_CONFIG plus ~4 min
+# prep).  Each case needs its data/<case>/queue.json and laws synced to the cluster.
+CASES = ["activsg2000_v12_levfull", "activsg2000_v12_lev20g"]   # see src/cases/registry.py
 
 PARTITION = "general"
 # Cores per task.  The evaluator fills them with single-threaded workers: CPUS // 8 on

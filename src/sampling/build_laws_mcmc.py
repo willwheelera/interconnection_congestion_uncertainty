@@ -105,10 +105,12 @@ def main():
     parser.add_argument("--ref-block", type=int, default=5,
                         help="block size the per-node coupling is normalized to")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--enumerable", action="store_true",
+                        help="also build for a case that is not sample_only (same laws as levfull)")
     args = parser.parse_args()
 
     for case in get_cases(args.case):
-        if not case.sample_only:
+        if not (case.sample_only or args.enumerable):
             print(f"{case.name}: not sample_only; use build_laws.py")
             continue
         p, groups = case.build_p(), case.candidate_groups()
