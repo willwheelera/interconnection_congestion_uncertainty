@@ -33,7 +33,6 @@ Usage:
 """
 
 import argparse
-import glob
 from collections import defaultdict
 from pathlib import Path
 
@@ -42,6 +41,7 @@ import pandas as pd
 
 from src.cases import registry
 from src.sampling.problem import write_parquet_meta
+from src.sweeps.cache_files import iter_frames
 
 COLUMNS = ["max_mu", "sum_mu", "one_mu", "one_lmp", "n_on", "max_mu_single", "driver"]
 
@@ -76,10 +76,8 @@ def reduce_mu_cache(mu_dir):
     configuration's duals live in one part file (parts are chunked by configuration), so
     the per-id argmax is exact within a part and needs no cross-part merge.
     """
-    parts = sorted(glob.glob(str(Path(mu_dir) / "part_*.parquet")))
     per_id, cmax = [], defaultdict(float)
-    for part in parts:
-        d = pd.read_parquet(part)
+    for d in iter_frames(Path(mu_dir)):
         top = d.loc[d.groupby("id")["mu"].idxmax()].set_index("id")["constraint"]
         g = d.groupby("id")
         per_id.append(pd.DataFrame({"max_mu": g["mu"].max(), "sum_mu": g["mu"].sum(),
@@ -88,13 +86,13 @@ def reduce_mu_cache(mu_dir):
             cmax[c] = max(cmax[c], v)
     reduced = pd.concat(per_id).sort_index()
     driver = max(cmax, key=cmax.get)                     # globally most-congested constraint
-    return reduced, parts, driver
+    return reduced, driver
 
 
-def extract_constraint(parts, constraint, index):
+def extract_constraint(mu_dir, constraint, index):
     """The driving constraint's mu per config id (0 where it does not bind)."""
-    rows = [pd.read_parquet(p).query("constraint == @constraint").set_index("id")["mu"]
-            for p in parts]
+    rows = [d.query("constraint == @constraint").set_index("id")["mu"]
+            for d in iter_frames(Path(mu_dir))]
     return pd.concat(rows).reindex(index).fillna(0.0)
 
 
@@ -106,24 +104,25 @@ def single_snapshot_peak(snapmax_dir):
     just repeat `max_mu`.  Also (None, None) for a sweep written before the snapmax
     schema was unified, whose parts have no snapshot or max_mu column at all.
     """
-    parts = sorted(glob.glob(str(Path(snapmax_dir) / "*.parquet")))
-    if not parts:
+    try:
+        head = next(iter_frames(Path(snapmax_dir)))
+    except FileNotFoundError:
         return None, None
-    head = pd.read_parquet(parts[0])
     if "snapshot" not in head or "max_mu" not in head or head["snapshot"].isna().all():
         return None, None
     snap = sorted(head["snapshot"].dropna().unique())[0]
-    rows = [pd.read_parquet(p).query("snapshot == @snap").set_index("id")["max_mu"] for p in parts]
+    rows = [d.query("snapshot == @snap").set_index("id")["max_mu"]
+            for d in iter_frames(Path(snapmax_dir))]
     return pd.concat(rows).sort_index(), snap
 
 
 def build_long(mu_dir, lmp, snapmax, one_mu=None):
     """Common targets from a long enumeration (+ optional LMP / snapshot caches)."""
-    reduced, parts, driver = reduce_mu_cache(mu_dir)
+    reduced, driver = reduce_mu_cache(mu_dir)
     driver = one_mu or driver
     out = pd.DataFrame(index=reduced.index)
     out["max_mu"], out["sum_mu"] = reduced["max_mu"], reduced["sum_mu"]
-    out["one_mu"] = extract_constraint(parts, driver, reduced.index)
+    out["one_mu"] = extract_constraint(mu_dir, driver, reduced.index)
     out["one_lmp"] = (pd.read_parquet(lmp)["lmp_maxabs"].reindex(reduced.index)
                       if lmp else np.nan)
     out["n_on"], out["driver"] = reduced["n_on"], reduced["driver"]

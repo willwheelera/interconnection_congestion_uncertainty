@@ -22,13 +22,9 @@ import pandas as pd
 
 from src.cases import registry
 from src.sampling.problem import write_parquet_meta
+from src.sweeps.cache_files import iter_frames
 
 COLUMNS = ["round", "chain", "n_on", "max_mu", "sum_mu", "max_mu_single", "driver"]
-
-
-def round_parts(part_dir, rounds):
-    """The first `rounds` round part files, named by round index (no globbing)."""
-    return [part_dir / f"part_{i:08d}.parquet" for i in range(rounds)]
 
 
 def reduce_duals(duals_dir, rounds):
@@ -37,8 +33,7 @@ def reduce_duals(duals_dir, rounds):
     Keyed by (round, chain): the packed-bit config id is not loaded, so each drawn
     configuration is identified by the round and chain that produced it.
     """
-    d = pd.concat([pd.read_parquet(p) for p in round_parts(duals_dir, rounds)],
-                  ignore_index=True)
+    d = pd.concat(iter_frames(duals_dir, rounds=rounds), ignore_index=True)
     key = ["round", "chain"]
     driver = d.loc[d.groupby(key)["mu"].idxmax()].set_index(key)["constraint"]
     g = d.groupby(key)
@@ -53,8 +48,7 @@ def single_snapshot_peak(snapmax_dir, rounds):
     The duals mu is snapshot-averaged; this is the worst single hour's peak, the tail
     quantity that averaging hides.
     """
-    s = pd.concat([pd.read_parquet(p) for p in round_parts(snapmax_dir, rounds)],
-                  ignore_index=True)
+    s = pd.concat(iter_frames(snapmax_dir, rounds=rounds), ignore_index=True)
     return s.groupby(["round", "chain"])["max_mu"].max().rename("max_mu_single")
 
 

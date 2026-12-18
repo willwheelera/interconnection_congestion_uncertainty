@@ -20,7 +20,6 @@ Usage:
 """
 
 import argparse
-import glob
 from collections import defaultdict
 from pathlib import Path
 
@@ -28,13 +27,13 @@ import numpy as np
 import pandas as pd
 
 from src.cases import registry
+from src.sweeps.cache_files import iter_frames
 
 
-def constraint_global_max(parts):
-    """One streaming pass over the long mu_cache: max |mu| over all configs per constraint."""
+def constraint_global_max(folder, rounds=None):
+    """One streaming pass over a long mu folder: max |mu| over all configs per constraint."""
     cmax = defaultdict(float)
-    for part in parts:
-        d = pd.read_parquet(part, columns=["constraint", "mu"])
+    for d in iter_frames(folder, ["constraint", "mu"] + (["round"] if rounds else []), rounds):
         for con, v in d.groupby("constraint")["mu"].max().items():
             cmax[con] = max(cmax[con], float(v))
     cmax.pop("none", None)                               # the no-binding sentinel row
@@ -49,13 +48,12 @@ def select_constraints(cmax, top, threshold):
     return ranked[:top]
 
 
-def fill_table(parts, selected, nconf):
+def fill_table(folder, selected, nconf):
     """Scatter the selected constraints' mu into a dense (nconf x nselected) float32 table."""
     col = {c: i for i, c in enumerate(selected)}
     keep = set(selected)
     table = np.zeros((nconf, len(selected)), dtype=np.float32)
-    for part in parts:
-        d = pd.read_parquet(part, columns=["id", "constraint", "mu"])
+    for d in iter_frames(folder, ["id", "constraint", "mu"]):
         d = d[d["constraint"].isin(keep)]
         table[d["id"].to_numpy(), d["constraint"].map(col).to_numpy()] = d["mu"].to_numpy()
     return table
@@ -72,11 +70,11 @@ def wide_dual_cache(table, selected):
 
 def build(case, top, threshold):
     """Build and write results/<case>/dual_cache.parquet for one long-format case."""
-    parts = sorted(glob.glob(str(Path(case.mu_cache) / "part_*.parquet")))
-    cmax = constraint_global_max(parts)
+    folder = Path(case.mu_cache)
+    cmax = constraint_global_max(folder)
     selected = select_constraints(cmax, top, threshold)
-    nconf = 1 << int(pd.read_parquet(parts[-1], columns=["id"])["id"].max()).bit_length()
-    table = fill_table(parts, selected, nconf)
+    top_id = max(int(d["id"].max()) for d in iter_frames(folder, ["id"]))
+    table = fill_table(folder, selected, 1 << top_id.bit_length())
     df = wide_dual_cache(table, selected)
     dest = case.dual_cache
     df.to_parquet(dest)
