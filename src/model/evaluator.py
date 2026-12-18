@@ -194,9 +194,9 @@ class SnapshotParallel(_Pool):
     """
 
     def __init__(self, case, relief_buses, screened=True, threads=1,
-                 workers_per_snapshot=1):
+                 workers_per_snapshot=1, snapshots=None):
         super().__init__(case, relief_buses, screened, threads)
-        self.snapshots = case.snapshots()
+        self.snapshots = case.snapshots() if snapshots is None else snapshots
         self.workers_per_snapshot = workers_per_snapshot
         self.task_qs = []
 

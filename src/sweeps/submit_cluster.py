@@ -49,7 +49,7 @@ from src.sweeps.enumerate_configs import CHUNK
 # Both cases are queued by one run: levfull is MCMC-sampled (SAMPLE_LAWS) and lev20g, its
 # 20-project cut, is fully enumerated (2^20 configs, ~3.2 h at MS_PER_CONFIG plus ~4 min
 # prep).  Each case needs its data/<case>/queue.json and laws synced to the cluster.
-CASES = ["activsg2000_v12_levfull"]   # see src/cases/registry.py
+CASES = ["activsg2000_v12_lev20g"]   # see src/cases/registry.py
 
 PARTITION = "general"
 # Cores per task.  The evaluator fills them with single-threaded workers: CPUS // 8 on
@@ -67,6 +67,7 @@ SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "1:00:00"     # relief selection and screening together
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
+HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False           # True prints the sbatch commands instead of submitting
 
@@ -83,6 +84,16 @@ MCMC_MAX_HOURS = 0.8
 MCMC_ROUNDS = 160         # rounds of --chains (256) draws each: 40,960 exact draws
 MCMC_TIME = "1:00:00"     # per link, the sampling jobs only
 MERGE_CPUS = 4            # merge jobs stream one part at a time
+
+# Hour screen: every hour of 2025 solved at HOUR_CONFIGS, one job per case on one node with
+# a worker per core.  Never split by month: it grows the case's screened.json and
+# contingencies.json in place.  ~0.3 s per hour at 40 workers (1.4 s at 8 locally), so 8,734
+# hours take about 45 min to 1 h; the limit leaves margin for contingency-augmentation redos.
+# The job resumes from its part folders if it is stopped.
+HOUR_MONTHS = [f"{m:02d}" for m in range(1, 13)]
+HOUR_CONFIGS = "none,all,draw:bernoulli:1,group:0,group:1,group:2,group:3"
+HOUR_OUT = "hour_screen_2025_full"   # under results/<case>/
+HOUR_TIME = "6:00:00"
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -210,6 +221,15 @@ def submit_merge(case, depend, subdir=""):
                   depend=depend, kind="afterany", args=[subdir] if subdir else [], cpus=MERGE_CPUS)
 
 
+def submit_hour_screen(case, depend):
+    """One hour-screen job on a full node, then a merge of its part folders."""
+    args = ["--months", *HOUR_MONTHS, "--configs", HOUR_CONFIGS, "--workers", str(CPUS),
+            "--out", f"results/{case.name}/{HOUR_OUT}"]
+    job = sbatch(f"hours-{case.name}", "src.sweeps.hour_screen", case, HOUR_TIME,
+                 depend=depend, args=args)
+    submit_merge(case, job, HOUR_OUT)
+
+
 def submit_target(case, depend):
     """Reduce the sweep's per-dual cache to the scalar target every sampler reads.
 
@@ -230,6 +250,10 @@ def main():
             if prepare(case) is None:
                 print("  relief set and screened contingencies already present; "
                       "nothing to prepare")
+            continue
+        if HOUR_SCREEN:
+            print(f"  hour screen: {len(HOUR_MONTHS)} months x {HOUR_CONFIGS} -> {HOUR_OUT}")
+            submit_hour_screen(case, prepare(case))
             continue
         if case.sample_only:
             print(f"  sample-only: MCMC over {SAMPLE_LAWS}, {LINKS} links of "
