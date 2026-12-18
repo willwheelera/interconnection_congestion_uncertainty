@@ -1,34 +1,22 @@
-"""Locate and read a parts folder (part_*.parquet) or its merged `<folder>.parquet`."""
+"""Read a merged `<folder>.parquet` (made by sweeps.merge_parts from the part_*.parquet chunks)."""
 
-import pandas as pd
 import pyarrow.parquet as pq
 
 
 def cache_files(folder):
-    """Sorted part files of `folder` if it has any, else [<folder>.parquet]; error if neither."""
-    parts = sorted(folder.glob("part_*.parquet")) if folder.is_dir() else []
-    if parts:
-        return parts
+    """[<folder>.parquet]; error if it has not been merged (parts are not read)."""
     merged = folder.with_suffix(".parquet")
-    if merged.exists():
-        return [merged]
-    raise FileNotFoundError(f"no part_*.parquet in {folder} and no {merged}")
+    if not merged.exists():
+        raise FileNotFoundError(f"{merged} missing: run src.sweeps.merge_parts {folder.parent}")
+    return [merged]
 
 
 def iter_frames(folder, columns=None, rounds=None):
-    """Yield DataFrames, one per part file (or per row group of a merged file).
+    """Yield DataFrames, one per row group of the merged file (one per original part).
 
-    A merged file keeps one row group per original part, so chunk boundaries match.
-    rounds: keep only rounds < rounds (mcmc folders; part_i holds round i).
+    columns: must include "round" when `rounds` is given; rows with round >= rounds are dropped.
     """
-    for path in cache_files(folder):
-        if rounds is not None and path.name.startswith("part_") and int(path.stem[5:]) >= rounds:
-            continue
-        if path.name.startswith("part_"):
-            chunks = [pd.read_parquet(path, columns=columns)]
-        else:
-            pf = pq.ParquetFile(path)
-            chunks = (pf.read_row_group(i, columns=columns).to_pandas()
-                      for i in range(pf.num_row_groups))
-        for d in chunks:
-            yield d if rounds is None else d[d["round"] < rounds]
+    pf = pq.ParquetFile(cache_files(folder)[0])
+    for i in range(pf.num_row_groups):
+        d = pf.read_row_group(i, columns=columns).to_pandas()
+        yield d if rounds is None else d[d["round"] < rounds]

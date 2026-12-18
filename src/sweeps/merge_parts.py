@@ -4,14 +4,17 @@ Parts are streamed one at a time (one row group per part) and never deleted.
 
 Usage:
     uv run python -m src.sweeps.merge_parts results/<case> [results/<case>/mcmc/<law> ...]
+    uv run python -m src.sweeps.merge_parts --case <case> [subdir ...]   (cluster jobs;
+        subdirs relative to the case's results folder, default the whole folder)
 """
 
 import argparse
 import time
 from pathlib import Path
 
-import pyarrow as pa
 import pyarrow.parquet as pq
+
+from src.cases import registry
 
 
 def parts_folders(root):
@@ -50,9 +53,14 @@ def merge_folder(folder):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("dirs", nargs="+", help="directories searched recursively for parts folders")
+    parser.add_argument("dirs", nargs="*", help="directories searched recursively for parts folders")
+    parser.add_argument("--case", help="registered case; dirs are then relative to its results folder")
     args = parser.parse_args()
-    for root in args.dirs:
+    roots = args.dirs
+    if args.case:
+        base = registry.get(args.case).results_dir
+        roots = [base / d for d in args.dirs] or [base]
+    for root in roots:
         for folder in parts_folders(root):
             parts = sorted(folder.glob("part_*.parquet"))
             if is_up_to_date(folder, parts):

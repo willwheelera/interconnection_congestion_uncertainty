@@ -82,6 +82,7 @@ SAMPLE_OUT_NAMES = {"bernoulli": "bernoulli_lmp"}
 MCMC_MAX_HOURS = 0.8
 MCMC_ROUNDS = 160         # rounds of --chains (256) draws each: 40,960 exact draws
 MCMC_TIME = "1:00:00"     # per link, the sampling jobs only
+MERGE_CPUS = 4            # merge jobs stream one part at a time
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -135,11 +136,11 @@ def remaining_chunks(case):
     return total - done
 
 
-def sbatch(name, module, case, walltime, depend=None, kind="afterok", args=()):
+def sbatch(name, module, case, walltime, depend=None, kind="afterok", args=(), cpus=None):
     """Submit one job of the chain and return its id, or a placeholder under DRY_RUN."""
     exports = f"ALL,JOB_MODULE={module},JOB_CASE={case.name}"
     argv = ["sbatch", "--parsable", f"--job-name={name}", f"--partition={PARTITION}",
-            f"--cpus-per-task={CPUS}", f"--time={walltime}"]
+            f"--cpus-per-task={cpus or CPUS}", f"--time={walltime}"]
     if depend:
         argv.append(f"--dependency={kind}:{depend}")
     argv += [f"--export={exports}", str(SCRIPT), *args]
@@ -196,6 +197,17 @@ def submit_mcmc(case, depend):
             link = sbatch(f"mcmc-{SAMPLE_OUT_NAMES.get(law, law)}-{case.name}", "src.sampling.mcmc_sweep", case,
                           MCMC_TIME, depend=link, kind=kind, args=args)
             kind = "afterany"
+        submit_merge(case, link, f"mcmc/{SAMPLE_OUT_NAMES.get(law, law)}")
+
+
+def submit_merge(case, depend, subdir=""):
+    """Merge the part folders under results/<case>/<subdir> into single parquet files.
+
+    Post-processing reads only merged files; parts stay for the run's own resume.  Chained
+    on `afterany` so a partial run is merged too, and it rewrites whenever parts are newer.
+    """
+    return sbatch(f"merge-{case.name}", "src.sweeps.merge_parts", case, "1:00:00",
+                  depend=depend, kind="afterany", args=[subdir] if subdir else [], cpus=MERGE_CPUS)
 
 
 def submit_target(case, depend):
@@ -204,8 +216,9 @@ def submit_target(case, depend):
     Chained on `afterany` so it still runs on whatever the last link cached: the
     reduction of a partial sweep still describes the configurations it covers.
     """
+    merge = submit_merge(case, depend)
     sbatch(f"target-{case.name}", "src.sweeps.build_target_cache", case,
-           "2:00:00", depend=depend, kind="afterany")
+           "2:00:00", depend=merge, kind="afterany")
 
 
 def main():

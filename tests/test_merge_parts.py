@@ -1,6 +1,5 @@
-import os
-
 import pandas as pd
+import pytest
 
 from src.sweeps.cache_files import cache_files, iter_frames
 from src.sweeps.merge_parts import main as merge_main
@@ -30,10 +29,12 @@ def test_merge_roundtrip(tmp_path, monkeypatch, capsys):
     pd.testing.assert_frame_equal(pd.read_parquet(merged), expect)
     assert len(list(folder.glob("part_*.parquet"))) == 3
     assert "up to date" in run_merge(monkeypatch, tmp_path, capsys)
-    assert cache_files(folder) == sorted(folder.glob("part_*.parquet"))
-    for p in folder.glob("part_*.parquet"):
-        p.unlink()
-    folder.rmdir()
     assert cache_files(folder) == [merged]
     got = pd.concat(iter_frames(folder, rounds=2), ignore_index=True)
     pd.testing.assert_frame_equal(got, expect[expect["round"] < 2].reset_index(drop=True))
+
+
+def test_unmerged_errors(tmp_path):
+    write_parts(tmp_path / "duals")
+    with pytest.raises(FileNotFoundError, match="merge_parts"):
+        cache_files(tmp_path / "duals")
