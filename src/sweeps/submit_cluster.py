@@ -49,7 +49,7 @@ from src.sweeps.enumerate_configs import CHUNK
 # Both cases are queued by one run: levfull is MCMC-sampled (SAMPLE_LAWS) and lev20g, its
 # 20-project cut, is fully enumerated (2^20 configs, ~3.2 h at MS_PER_CONFIG plus ~4 min
 # prep).  Each case needs its data/<case>/queue.json and laws synced to the cluster.
-CASES = ["activsg2000_v12_levfull", "activsg2000_v12_lev20g"]   # see src/cases/registry.py
+CASES = ["activsg2000_v12_levfull"]   # see src/cases/registry.py
 
 PARTITION = "general"
 # Cores per task.  The evaluator fills them with single-threaded workers: CPUS // 8 on
@@ -77,7 +77,7 @@ DRY_RUN = False           # True prints the sbatch commands instead of submittin
 # SAMPLE_OUT_NAMES gives a law's results folder where it must not be the law name: the old
 # 8.6M-draw bernoulli run (no lambda / signed duals) lives in mcmc/bernoulli with a resumable
 # state.json, so the matching iid run for the LMP comparison goes to mcmc/bernoulli_lmp.
-SAMPLE_LAWS = ["mrf_cobuild_r010", "bernoulli"]
+SAMPLE_LAWS = ["mrf_cobuild"]
 SAMPLE_OUT_NAMES = {"bernoulli": "bernoulli_lmp"}
 MCMC_MAX_HOURS = 0.8
 MCMC_ROUNDS = 160         # rounds of --chains (256) draws each: 40,960 exact draws
