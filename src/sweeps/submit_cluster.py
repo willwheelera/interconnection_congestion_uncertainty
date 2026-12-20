@@ -36,6 +36,7 @@ dropped and grows its set whenever one is violated, so the cache is exact when i
 written rather than after something confirms it.
 """
 
+import json
 import math
 import subprocess
 from pathlib import Path
@@ -67,7 +68,8 @@ SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "1:00:00"     # relief selection and screening together
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
-HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_DRAWS = True         # submit only the hour-draws job (src.sweeps.hour_draws)
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False           # True prints the sbatch commands instead of submitting
 
@@ -94,6 +96,16 @@ HOUR_MONTHS = [f"{m:02d}" for m in range(1, 13)]
 HOUR_CONFIGS = "none,all,draw:bernoulli:1,group:0,group:1,group:2,group:3"
 HOUR_OUT = "hour_screen_2025_full"   # under results/<case>/
 HOUR_TIME = "6:00:00"
+
+# Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
+# DRAW_LAW (seed DRAW_SEED in hour_draws).  One job on one node: groups of CPUS // 4 hours at a
+# time, 4 workers per hour.  Cost is DRAW_MS_PER_SOLVE core-ms per solve on a settled
+# contingency list (measured 44 locally, 55 as planned); the limit is ~4x the estimate.
+DRAW_N = 20000
+DRAW_LAW = "bernoulli"
+DRAW_OUT = "hour_draws"   # under results/<case>/
+DRAW_MS_PER_SOLVE = 55.0
+DRAW_TIME = "2:00:00"
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -230,6 +242,20 @@ def submit_hour_screen(case, depend):
     submit_merge(case, job, HOUR_OUT)
 
 
+def submit_hour_draws(case, depend):
+    """One hour-draws job on a full node, then a merge of its part folders; prints the cost estimate."""
+    n_hours = len(json.loads((case.data_dir / "draw_hours.json").read_text())["hours"])
+    solves = n_hours * DRAW_N
+    core_h = solves * DRAW_MS_PER_SOLVE / 1000 / 3600
+    print(f"  hour draws: {n_hours} hours x {DRAW_N} draws = {solves} solves, ~{core_h:.1f} core-h "
+          f"= ~{core_h / CPUS:.2f} h on {CPUS} cores (limit {DRAW_TIME})")
+    args = ["--n-draws", str(DRAW_N), "--law", DRAW_LAW, "--workers", str(CPUS),
+            "--out", f"results/{case.name}/{DRAW_OUT}"]
+    job = sbatch(f"draws-{case.name}", "src.sweeps.hour_draws", case, DRAW_TIME,
+                 depend=depend, args=args)
+    submit_merge(case, job, DRAW_OUT)
+
+
 def submit_target(case, depend):
     """Reduce the sweep's per-dual cache to the scalar target every sampler reads.
 
@@ -250,6 +276,9 @@ def main():
             if prepare(case) is None:
                 print("  relief set and screened contingencies already present; "
                       "nothing to prepare")
+            continue
+        if HOUR_DRAWS:
+            submit_hour_draws(case, prepare(case))
             continue
         if HOUR_SCREEN:
             print(f"  hour screen: {len(HOUR_MONTHS)} months x {HOUR_CONFIGS} -> {HOUR_OUT}")
