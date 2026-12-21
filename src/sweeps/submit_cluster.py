@@ -50,7 +50,7 @@ from src.sweeps.enumerate_configs import CHUNK
 # Both cases are queued by one run: levfull is MCMC-sampled (SAMPLE_LAWS) and lev20g, its
 # 20-project cut, is fully enumerated (2^20 configs, ~3.2 h at MS_PER_CONFIG plus ~4 min
 # prep).  Each case needs its data/<case>/queue.json and laws synced to the cluster.
-CASES = ["activsg2000_v12_lev20g"]   # see src/cases/registry.py
+CASES = ["activsg2000_v12_levfull"]   # see src/cases/registry.py
 
 PARTITION = "general"
 # Cores per task.  The evaluator fills them with single-threaded workers: CPUS // 8 on
@@ -68,8 +68,8 @@ SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "1:00:00"     # relief selection and screening together
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
-HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
-HOUR_DRAWS = True         # submit only the hour-draws job (src.sweeps.hour_draws)
+HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_DRAWS = False        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = True          # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False          # True prints the sbatch commands instead of submitting
@@ -94,9 +94,10 @@ MERGE_CPUS = 4            # merge jobs stream one part at a time
 # hours take about 45 min to 1 h; the limit leaves margin for contingency-augmentation redos.
 # The job resumes from its part folders if it is stopped.
 HOUR_MONTHS = [f"{m:02d}" for m in range(1, 13)]
-HOUR_CONFIGS = "none,all,draw:bernoulli:1,group:0,group:1,group:2,group:3"
+HOUR_CONFIGS = ("none,all,draw:bernoulli:1,draw:bernoulli:2,draw:bernoulli:3,"
+                "draw:mrf_cobuild_r010:1,draw:mrf_cobuild_r010:2,draw:mrf_cobuild_r010:3")
 HOUR_OUT = "hour_screen_2025_full"   # under results/<case>/
-HOUR_TIME = "6:00:00"
+HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7 h at 40 workers, +50%
 
 # Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
 # DRAW_LAW (seed DRAW_SEED in hour_draws).  One job on one node: groups of CPUS // 4 hours at a

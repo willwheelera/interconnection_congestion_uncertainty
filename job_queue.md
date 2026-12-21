@@ -28,6 +28,14 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 
 ## Ready to submit (cluster)
 
+### levfull full-year hour screen (2025, 8,734 hours x 8 build outcomes) (cluster)
+- **Purpose:** per-hour price scores on the 195-project queue, to choose hours by importance sampling.
+- **Builds:** none, all, 3 draws of bernoulli (seeds 1-3), 3 draws of mrf_cobuild_r010 (seeds 1-3).
+- **Command:** `uv run python -m src.sweeps.hour_screen --case activsg2000_v12_levfull --months 01 02 03 04 05 06 07 08 09 10 11 12 --configs none,all,draw:bernoulli:1,draw:bernoulli:2,draw:bernoulli:3,draw:mrf_cobuild_r010:1,draw:mrf_cobuild_r010:2,draw:mrf_cobuild_r010:3 --workers 40 --out results/activsg2000_v12_levfull/hour_screen_2025_full`; on the cluster `git pull` on cobuild-r010, then `uv run python -m src.sweeps.submit_cluster` (settings submit relief+screen prep if absent, the screen, and the merge).
+- **Estimate:** local 4 hours x 8 builds took ~40 core-s per hour including new-hour contingency checking; planning 30 core-s per hour -> ~73 core-h, ~2.7 h on 40 cores (full-node slowdown included); time limit 4 h. Prep job (relief + screen) up to 1 h if the cluster lacks the files. Resumable by chunk.
+- **Copy back:** `rsync -av --exclude='part_*' --include='*/' --include='*.parquet' --include='*.json' --include='*.csv' --exclude='*' wwheele1@login.vacc.uvm.edu:pcm_congestion_sensitivity/results/activsg2000_v12_levfull/hour_screen_2025_full/ results/activsg2000_v12_levfull/hour_screen_2025_full/`
+- **Status:** ready 2026-12-21; not submitted.
+
 ### lev20g full-year hour screen (2025, 8,734 hours × 7 build outcomes)
 - **Purpose:** find every hour and constraint with high congestion, to choose and weight the hours kept (see discussion log 2026-12-18).
 - **Command:** `uv run python -m src.sweeps.hour_screen --case activsg2000_v12_lev20g --months 01 02 03 04 05 06 07 08 09 10 11 12 --configs none,all,draw:bernoulli:1,group:0,group:1,group:2,group:3 --workers 8 --out results/activsg2000_v12_lev20g/hour_screen_2025_full`
@@ -44,4 +52,4 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 - **Command:** on the cluster `git pull` on cobuild-r010 (commit 71f8ae1), then `uv run python -m src.sweeps.submit_cluster` (settings submit only this job plus the merge).
 - **Estimate:** ~0.19 h on 40 cores (3.7 core-h at 55 core-ms plus contingency checking on new hours); time limit 25 min.
 - **Output:** `results/activsg2000_v12_lev20g/hour_draws_runs/` (own screened set seeded from draw_contingencies.json).
-- **Status:** ready to submit.
+- **Status:** done 2026-12-21; synced (120 hours x 2,000 draws, draws match the 50-hour job); analysis running.
