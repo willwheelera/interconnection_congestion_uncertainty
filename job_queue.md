@@ -41,7 +41,7 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 
 ### lev20g consecutive-hours weight test (cluster)
 - **What:** 5 whole days (2025-03-21, 04-12, 05-10, 11-18, 12-17; highest daily congestion score, one per month, no bad or incomplete days) = 120 consecutive hours x the first 2,000 of the 50-hour job's Bernoulli draws (same seed, pool of 20,000) = 240,000 solves; tests whether neighboring hours share the weights of mu_c(x,h) ~ f(a_h + w_h.x).
-- **Command:** on the cluster `git pull` on cobuild-r010 (commit c0026a3), then `uv run python -m src.sweeps.submit_cluster` (settings submit only this job plus the merge).
+- **Command:** on the cluster `git pull` on cobuild-r010 (commit 71f8ae1), then `uv run python -m src.sweeps.submit_cluster` (settings submit only this job plus the merge).
 - **Estimate:** ~0.19 h on 40 cores (3.7 core-h at 55 core-ms plus contingency checking on new hours); time limit 25 min.
 - **Output:** `results/activsg2000_v12_lev20g/hour_draws_runs/` (own screened set seeded from draw_contingencies.json).
 - **Status:** ready to submit.
