@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 
 from src.sweeps.hour_draws import hour_groups, write_part
-from src.sweeps.select_draw_hours import bad_mask, hour_scores, pick_hours, seed_contingencies
+from src.sweeps.select_draw_hours import (bad_mask, hour_scores, pick_day_runs, pick_hours,
+                                           seed_contingencies)
 
 
 def test_hour_groups():
@@ -28,6 +29,19 @@ def test_scores_and_picks():
     assert len(top) == 4 and len(rand) == 5 and not set(top) & set(rand)
     assert len({h[:10] for h in top}) == 4
     assert pick_hours(s, n_top=4, n_random=5, per_month=3)[1] == rand
+
+
+def test_pick_day_runs():
+    hours = pd.date_range("2025-01-01", periods=24 * 90, freq="h")
+    score = pd.Series(1.0, index=hours.strftime("%Y-%m-%d %H:%M:%S"))
+    score[score.index.str.startswith("2025-01-10")] = 5.0
+    score[score.index.str.startswith("2025-01-11")] = 4.0
+    score[score.index.str.startswith("2025-02-03")] = 3.0
+    score[score.index.str.startswith("2025-03-05")] = 9.0
+    score = score.drop("2025-03-05 04:00:00")
+    out, days = pick_day_runs(score, n_days=3)
+    assert days[:2] == ["2025-01-10", "2025-02-03"] and days[2].startswith("2025-03")
+    assert "2025-03-05" not in days and len(out) == 24 * len(days)
 
 
 def test_seed_contingencies(tmp_path):

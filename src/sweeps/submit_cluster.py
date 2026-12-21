@@ -70,8 +70,9 @@ PREP_TIME = "1:00:00"     # relief selection and screening together
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
 HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
 HOUR_DRAWS = True         # submit only the hour-draws job (src.sweeps.hour_draws)
+HOUR_RUNS = True          # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
-DRY_RUN = False           # True prints the sbatch commands instead of submitting
+DRY_RUN = False          # True prints the sbatch commands instead of submitting
 
 # Sample-only cases (sample_only in the registry) draw from these laws by MCMC instead of
 # enumerating.  Each law is a resumable chain that self-stops at MCMC_MAX_HOURS -- set a
@@ -106,6 +107,15 @@ DRAW_LAW = "bernoulli"
 DRAW_OUT = "hour_draws"   # under results/<case>/
 DRAW_MS_PER_SOLVE = 55.0
 DRAW_TIME = "2:00:00"
+
+# Consecutive-hour runs (HOUR_RUNS): the 5 days of data/<case>/draw_hour_runs.json (120 hours), the
+# first RUNS_N of the DRAW_N-draw pool above, so draws match the 50-hour job.  Estimate: solves at
+# DRAW_MS_PER_SOLVE core-ms plus ~RUNS_CHECK_H h for checking contingencies on the new hours;
+# limit ~2x the estimate.
+RUNS_N = 2000
+RUNS_OUT = "hour_draws_runs"
+RUNS_CHECK_H = 0.1
+RUNS_TIME = "0:25:00"
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -244,16 +254,22 @@ def submit_hour_screen(case, depend):
 
 def submit_hour_draws(case, depend):
     """One hour-draws job on a full node, then a merge of its part folders; prints the cost estimate."""
-    n_hours = len(json.loads((case.data_dir / "draw_hours.json").read_text())["hours"])
-    solves = n_hours * DRAW_N
+    runs = HOUR_RUNS
+    hours_file = "draw_hour_runs.json" if runs else "draw_hours.json"
+    n_draws, out, limit = (RUNS_N, RUNS_OUT, RUNS_TIME) if runs else (DRAW_N, DRAW_OUT, DRAW_TIME)
+    n_hours = len(json.loads((case.data_dir / hours_file).read_text())["hours"])
+    solves = n_hours * n_draws
     core_h = solves * DRAW_MS_PER_SOLVE / 1000 / 3600
-    print(f"  hour draws: {n_hours} hours x {DRAW_N} draws = {solves} solves, ~{core_h:.1f} core-h "
-          f"= ~{core_h / CPUS:.2f} h on {CPUS} cores (limit {DRAW_TIME})")
-    args = ["--n-draws", str(DRAW_N), "--law", DRAW_LAW, "--workers", str(CPUS),
-            "--out", f"results/{case.name}/{DRAW_OUT}"]
-    job = sbatch(f"draws-{case.name}", "src.sweeps.hour_draws", case, DRAW_TIME,
+    wall_h = core_h / CPUS + (RUNS_CHECK_H if runs else 0.0)
+    print(f"  hour draws: {n_hours} hours x {n_draws} draws = {solves} solves, ~{core_h:.1f} core-h "
+          f"= ~{wall_h:.2f} h on {CPUS} cores (limit {limit})")
+    args = ["--n-draws", str(n_draws), "--law", DRAW_LAW, "--workers", str(CPUS),
+            "--hours-file", hours_file, "--out", f"results/{case.name}/{out}"]
+    if runs:
+        args += ["--draw-pool", str(DRAW_N)]
+    job = sbatch(f"draws-{case.name}", "src.sweeps.hour_draws", case, limit,
                  depend=depend, args=args)
-    submit_merge(case, job, DRAW_OUT)
+    submit_merge(case, job, out)
 
 
 def submit_target(case, depend):

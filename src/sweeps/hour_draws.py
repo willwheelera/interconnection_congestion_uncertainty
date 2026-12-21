@@ -106,6 +106,9 @@ def main():
     ap.add_argument("--case", required=True)
     ap.add_argument("--law", default="bernoulli")
     ap.add_argument("--n-draws", type=int, default=20000)
+    ap.add_argument("--draw-pool", type=int, default=None,
+                    help="draw this many, use the first n-draws (matches a larger job's draws)")
+    ap.add_argument("--hours-file", default="draw_hours.json", help="under data/<case>/")
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--n-hours", type=int, default=None, help="only the first k listed hours")
     ap.add_argument("--workers", type=int, default=None)
@@ -117,10 +120,10 @@ def main():
     out = Path(a.out)
     for d in ("mu_cache", "solve_cache"):
         (out / d).mkdir(parents=True, exist_ok=True)
-    hours = json.loads((case.data_dir / "draw_hours.json").read_text())["hours"][:a.n_hours]
+    hours = json.loads((case.data_dir / a.hours_file).read_text())["hours"][:a.n_hours]
     names = json.loads((case.data_dir / "draw_contingencies.json").read_text())["names"]
     snaps = load_hours(sorted({h[5:7] for h in hours}), hours=hours)
-    bits = draw_outcomes(case, a.law, a.n_draws, a.seed)
+    bits = draw_outcomes(case, a.law, a.draw_pool or a.n_draws, a.seed)[:a.n_draws]
     np.save(out / "draws.npy", bits)
     (out / "meta.json").write_text(json.dumps({"case": case.name, "law": a.law, "seed": a.seed,
                                                "n_draws": a.n_draws, "hours": hours}))

@@ -1,0 +1,47 @@
+# Job queue
+
+Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless a decision blocks them. Each entry: what, why, command, estimated wall time, prerequisites, status.
+
+## Submitted
+
+### levfull sampling run, cobuild law at within-group correlation 0.10
+- **Why:** realistic correlated example for the paper (historical same-fuel, same-county correlation is about 0.1; mrf_cobuild at coupling 2.0 gives 0.46 and stays as the strong case).
+- **Prerequisite:** done 2026-12-17: law built (coupling 0.797 solved in build_law from target 0.10; exact_mean_corr 0.09999), code reviewed (no blockers; fixes applied), SAMPLE_LAWS=['mrf_cobuild_r010'], LINKS=1.
+- **Command:** `uv run python -m src.sweeps.submit_cluster` (queues 1 h prep, then one 1 h mcmc link: `--law mrf_cobuild_r010 --max-hours 0.8 --rounds 160 --screened`, 40 CPUs).
+- **Size:** 160 rounds x 256 chains = 40,960 draws, ~10 min sampling plus prep (relief and screening not yet present). se of P(m <= t) <= 0.0025 at n = 40,960, so law shifts of $8-127/MWh are resolved; the bernoulli comparison uses the existing run.
+- **Status:** submitted on the cluster 2026-12-17 evening (with a matching bernoulli_lmp run), together with the lev20g enumeration. Check outputs when done.
+
+### lev20g full enumeration (new 20-project queue, 4 whole levfull groups)
+- What: prep (relief + screening, ~4 min) + full 2^20 enumeration (~3.2 h on 40 cores at 11 ms/config, estimate from lev0) + target-cache reduction (<=2 h).
+- Setup: committed and pushed on cobuild-r010 (663a7b5). On the cluster: `git pull`, then on the login node `uv run python -m src.sweeps.submit_cluster`. CASES now lists both activsg2000_v12_levfull (MCMC, two laws: mrf_cobuild_r010 -> mcmc/mrf_cobuild_r010, bernoulli -> mcmc/bernoulli_lmp, 160 rounds x 256 = 40,960 draws each, separate 1 h jobs; new folder keeps the existing 8.6M-draw mcmc/bernoulli run untouched; both also write snapdual/ and lam/ per-snapshot signed duals and lambda) and activsg2000_v12_lev20g, so one command queues both chains (prep -> sweep -> target for lev20g; prep -> mcmc for levfull). To run lev20g only, set CASES = ["activsg2000_v12_lev20g"].
+- Planned wall time (dry-run): lev20g 525 chunks, ~3.2 h sweep (30 h limit) + ~4 min prep + target reduction (<=2 h limit); levfull prep + 2 x <=0.8 h MCMC.
+- Stored per (config, snapshot): `snapdual_cache/` (id, snapshot, constraint, signed mu, float32; ~48M rows, est. ~0.3 GB) and `lam` (system energy price) in `snapmax_cache/`; mu_cache keeps the snapshot average. Any bus LMP = `src.model.lmp_reconstruct.reconstruct_lmp(lam, signed mu, constraint_rows(ptdf, ids), ref_index)`; verified against EGRET's LMP, max abs error 5e-8 $/MWh. target_cache `one_lmp` stays NaN (not built from this).
+- Status: submitted on the cluster 2026-12-17 evening. Check outputs when done.
+
+## Ready to submit
+
+### levfull sampling run, mrf_cobuild at coupling 2.0 (strong case)
+- **Why:** no stored levfull mrf_cobuild run exists (only bernoulli), so the strong case cannot yet be compared with the realistic one on the full queue.
+- **Size:** 160 rounds x 256 = 40,960 draws, same as the r010 run (<= 0.8 h sampling, 40 cores); writes mcmc/mrf_cobuild, snapdual/ and lam/.
+- **Command:** on the cluster `git pull` on branch `cobuild-r010`, then `uv run python -m src.sweeps.submit_cluster` (settings now CASES=[levfull], SAMPLE_LAWS=['mrf_cobuild']; prep is skipped if last night's prep files are there).
+- **Status:** ready 2026-12-18; the earlier 27 h estimate was the old time-budget sizing.
+
+## Ready to submit (cluster)
+
+### lev20g full-year hour screen (2025, 8,734 hours × 7 build outcomes)
+- **Purpose:** find every hour and constraint with high congestion, to choose and weight the hours kept (see discussion log 2026-12-18).
+- **Command:** `uv run python -m src.sweeps.hour_screen --case activsg2000_v12_lev20g --months 01 02 03 04 05 06 07 08 09 10 11 12 --configs none,all,draw:bernoulli:1,group:0,group:1,group:2,group:3 --workers 8 --out results/activsg2000_v12_lev20g/hour_screen_2025_full`
+- **Estimate:** about 3.4 h (1.4 s per hour from the 200-hour screen), 8 cores, memory within budget at 8 workers. Resumable by chunk. Grows `data/activsg2000_v12_lev20g/screened.json` and `contingencies.json` in place.
+- **Status:** done 2026-12-18 on the cluster (about 70 min); merged files copied to `results/activsg2000_v12_lev20g/hour_screen_2025_full/`, complete (8,734 hours × 7 outcomes). The cluster screen grew its contingency list (`augmented.json`); local `data/activsg2000_v12_lev20g/` lists not yet reconciled with it.
+- **Missing hours:** 2025-03-09 01:00 (daylight saving) and all of 2025-12-04 (absent in one ERCOT dataset).
+
+### lev20g 50-hour shift-model ground truth (cluster)
+- **What:** 50 hours of 2025 × 20,000 common Bernoulli draws; tests whether the shared-weights + hourly-shift model needs only a few solves per hour when hours are many.
+- **Status:** done 2026-12-21; synced; analyzed (shift_vs_hours.csv).
+
+### lev20g consecutive-hours weight test (cluster)
+- **What:** 5 whole days (2025-03-21, 04-12, 05-10, 11-18, 12-17; highest daily congestion score, one per month, no bad or incomplete days) = 120 consecutive hours x the first 2,000 of the 50-hour job's Bernoulli draws (same seed, pool of 20,000) = 240,000 solves; tests whether neighboring hours share the weights of mu_c(x,h) ~ f(a_h + w_h.x).
+- **Command:** on the cluster `git pull` on cobuild-r010 (commit c0026a3), then `uv run python -m src.sweeps.submit_cluster` (settings submit only this job plus the merge).
+- **Estimate:** ~0.19 h on 40 cores (3.7 core-h at 55 core-ms plus contingency checking on new hours); time limit 25 min.
+- **Output:** `results/activsg2000_v12_lev20g/hour_draws_runs/` (own screened set seeded from draw_contingencies.json).
+- **Status:** ready to submit.
