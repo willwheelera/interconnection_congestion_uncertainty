@@ -14,6 +14,11 @@ part pair per (group, chunk), named part_{group*1000 + chunk}.
 Output (<out>):
     mu_cache/part_XXXXXXXX.parquet     hour, draw, constraint, mu (signed, per MW; binding only)
     solve_cache/part_XXXXXXXX.parquet  hour, draw, lam, load_shed_mw
+    timing_cache/part_XXXXXXXX.parquet hour, draw, setup_s, solve_s, check_s (wall seconds of the
+                                       worker's model build for that hour, the solve, and the
+                                       dropped-contingency check; last round of each chunk only)
+    run_summary.json                   one record per invocation (start/end, wall seconds, cores,
+                                       SLURM node, solves, contingencies added) plus totals
     draws.npy                          (N, ngen) int8 build outcomes, row = draw id
     meta.json                          law, seed, N, hours
 
@@ -25,7 +30,9 @@ Usage:
 import argparse
 import dataclasses
 import json
+import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +74,48 @@ def hour_groups(snaps, size):
     return [snaps[i:i + size] for i in range(0, len(snaps), size)]
 
 
+def timing_rows(ids, group, per_snapshot):
+    """(hour, draw, setup_s, solve_s, check_s) rows; per_snapshot[i] has one result per hour."""
+    return [(r.snapshot, d, *r.timing) for d, snaps in zip(ids, per_snapshot) for r in snaps]
+
+
+def write_timing(out, part, rows):
+    """Write one chunk's timing rows."""
+    pd.DataFrame(rows, columns=["hour", "draw", "setup_s", "solve_s", "check_s"]).astype(
+        {"draw": "int32"}).to_parquet(out / "timing_cache" / part)
+
+
+def hours_from_file(path):
+    """Hour timestamps from a JSON {"hours": [...]} or a CSV with an `hour` column."""
+    if path.suffix == ".csv":
+        return pd.read_csv(path)["hour"].tolist()
+    return json.loads(path.read_text())["hours"]
+
+
+def seed_names(case):
+    """Starting contingency names: draw_contingencies.json if present, else the case's own record."""
+    f = case.data_dir / "draw_contingencies.json"
+    if f.exists():
+        return json.loads(f.read_text())["names"]
+    return list(json.loads(case.contingency_file.read_text())["contingencies"])
+
+
+def record_run(out, start, end, workers, solves, added):
+    """Append this invocation to run_summary.json and refresh the totals."""
+    f = out / "run_summary.json"
+    prev = json.loads(f.read_text()) if f.exists() else {"invocations": []}
+    env = {k: os.environ.get(k) for k in ("SLURM_JOB_ID", "SLURM_JOB_NODELIST", "SLURM_CPUS_ON_NODE",
+                                          "SLURM_JOB_PARTITION", "SLURM_JOB_CPUS_PER_NODE")}
+    prev["invocations"].append({"start": datetime.fromtimestamp(start).isoformat(timespec="seconds"),
+                                "end": datetime.fromtimestamp(end).isoformat(timespec="seconds"),
+                                "wall_s": end - start, "workers": workers, "solves": solves,
+                                "contingencies_added": added, "node_cpus": os.cpu_count(), **env})
+    inv = prev["invocations"]
+    prev.update(total_wall_s=sum(i["wall_s"] for i in inv), total_solves=sum(i["solves"] for i in inv),
+                total_core_s=sum(i["wall_s"] * i["workers"] for i in inv))
+    f.write_text(json.dumps(prev, indent=1))
+
+
 def write_part(out, part, mu_rows, solve_rows):
     """Write the signed-dual and solve rows of one chunk as a part pair."""
     pd.DataFrame(mu_rows, columns=["hour", "draw", "constraint", "mu"]).astype(
@@ -82,7 +131,7 @@ def run(case, snaps, bits, out, workers, workers_per_hour, chunk):
               if not (out / "mu_cache" / f"part_{g * 1000 + s // chunk:08d}.parquet").exists()]
              for g in range(len(groups))]
     total = sum(sum(min(chunk, len(bits) - s) for s in t) * len(gr) for t, gr in zip(todos, groups))
-    t0, solved = time.time(), 0
+    t0, solved, added_all = time.time(), 0, []
     for g, (group, todo) in enumerate(zip(groups, todos)):
         if not todo:
             continue
@@ -91,7 +140,9 @@ def run(case, snaps, bits, out, workers, workers_per_hour, chunk):
             for s in todo:
                 part = f"part_{g * 1000 + s // chunk:08d}.parquet"
                 ids = np.arange(s, min(s + chunk, len(bits)))
-                per_snapshot, _ = solve_hours(case, target, bits[ids], f"g{g}:{s}")
+                per_snapshot, added = solve_hours(case, target, bits[ids], f"g{g}:{s}")
+                added_all += added
+                write_timing(out, part, timing_rows(ids.tolist(), group, per_snapshot))
                 write_part(out, part, *chunk_rows(ids.tolist(), group, per_snapshot))
                 solved += len(ids) * len(group)
                 rate = (time.time() - t0) / solved
@@ -99,6 +150,7 @@ def run(case, snaps, bits, out, workers, workers_per_hour, chunk):
                       f"{solved}/{total} solves this run  {1000 * rate:.1f} wall ms/solve  "
                       f"elapsed {(time.time() - t0) / 60:.1f} min  "
                       f"eta {rate * (total - solved) / 60:.1f} min", flush=True)
+    return t0, solved, sorted(set(added_all))
 
 
 def main():
@@ -118,10 +170,10 @@ def main():
     a = ap.parse_args()
     case = registry.get(a.case)
     out = Path(a.out)
-    for d in ("mu_cache", "solve_cache"):
+    for d in ("mu_cache", "solve_cache", "timing_cache"):
         (out / d).mkdir(parents=True, exist_ok=True)
-    hours = json.loads((case.data_dir / a.hours_file).read_text())["hours"][:a.n_hours]
-    names = json.loads((case.data_dir / "draw_contingencies.json").read_text())["names"]
+    hours = hours_from_file(case.data_dir / a.hours_file)[:a.n_hours]
+    names = seed_names(case)
     snaps = load_hours(sorted({h[5:7] for h in hours}), hours=hours)
     bits = draw_outcomes(case, a.law, a.draw_pool or a.n_draws, a.seed)[:a.n_draws]
     np.save(out / "draws.npy", bits)
@@ -130,7 +182,9 @@ def main():
     workers = a.workers or evaluator.available_cores()
     print(f"{case.name}: {len(snaps)} hours x {len(bits)} draws of {a.law} (seed {a.seed}), "
           f"{workers} workers, {len(names)} seed contingencies -> {out}", flush=True)
-    run(private_case(case, out, names), snaps, bits, out, workers, a.workers_per_hour, a.chunk)
+    t0, solved, added = run(private_case(case, out, names), snaps, bits, out, workers,
+                            a.workers_per_hour, a.chunk)
+    record_run(out, t0, time.time(), workers, solved, added)
 
 
 if __name__ == "__main__":

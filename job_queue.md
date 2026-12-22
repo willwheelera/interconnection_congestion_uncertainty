@@ -28,6 +28,14 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 
 ## Ready to submit (cluster)
 
+### levfull main run: 300 hours x 200 builds x 3 laws (cluster)
+- **What:** 300 importance-sampled 2025 hours (`data/activsg2000_v12_levfull/main_run_hours.csv`: hour, pi, HT weight 1/pi, score; scores from all 8 screen builds, uniform share 0.10, seed 20260101, Poisson draw, 8,722 screened hours after dropping 2025-04-17 00-05 and 2025-12-18 01-06) x 200 common builds per law x laws bernoulli, mrf_cobuild_r010, mrf_cobuild (coupling 2.0). 60,000 solves per law, 180,000 in all. Same 200 builds at every hour within a law (seed 20250101).
+- **Command:** on the cluster `cd pcm_congestion_sensitivity && git pull && uv run python -m src.sweeps.submit_cluster` (branch cobuild-r010, commit see below; settings submit three 40-core jobs, one per law, in parallel, 2 h limit each, then one merge). Relief set and screened list already on the cluster from the hour screen; the draw job seeds its private contingency list from the screen-grown `contingencies.json`. Resumable by chunk.
+- **Output:** `results/activsg2000_v12_levfull/main_run/<law>/` with mu_cache (signed mu), solve_cache (lam, load shed; LMPs rebuilt with lmp_reconstruct), timing_cache (per hour, build: setup_s, solve_s, check_s), draws.npy, meta.json, run_summary.json (start/end, wall_s, workers, node list, SLURM ids, solves, total_core_s).
+- **Estimate:** local 2 hours x 20 builds on 8 workers: 40 solves in 20 s wall including contingency redo from a borrowed screened list; per-solve median 0.08 s, mean 0.33 s, solve + check mean 0.84 s on 5 solves per worker. Planning 0.6 core-s per solve incl. new-hour setup: 10 core-h per law, ~0.25 h on 40 cores (0.4 h with slowdown); three laws in parallel on three nodes.
+- **Copy back:** `rsync -av --exclude='part_*' --include='*/' --include='*.parquet' --include='*.json' --include='*.csv' --include='*.npy' --exclude='*' wwheele1@login.vacc.uvm.edu:pcm_congestion_sensitivity/results/activsg2000_v12_levfull/main_run/ results/activsg2000_v12_levfull/main_run/`
+- **Status:** ready 2026-12-22; not submitted.
+
 ### levfull full-year hour screen (2025, 8,734 hours x 8 build outcomes) (cluster)
 - **Purpose:** per-hour price scores on the 195-project queue, to choose hours by importance sampling.
 - **Builds:** none, all, 3 draws of bernoulli (seeds 1-3), 3 draws of mrf_cobuild_r010 (seeds 1-3).

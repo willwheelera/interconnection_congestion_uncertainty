@@ -68,9 +68,9 @@ SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "1:00:00"     # relief selection and screening together
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
-HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
-HOUR_DRAWS = False        # submit only the hour-draws job (src.sweeps.hour_draws)
-HOUR_RUNS = True          # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
+HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_DRAWS = True         # submit only the hour-draws job (src.sweeps.hour_draws)
+HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False          # True prints the sbatch commands instead of submitting
 
@@ -103,10 +103,11 @@ HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7
 # DRAW_LAW (seed DRAW_SEED in hour_draws).  One job on one node: groups of CPUS // 4 hours at a
 # time, 4 workers per hour.  Cost is DRAW_MS_PER_SOLVE core-ms per solve on a settled
 # contingency list (measured 44 locally, 55 as planned); the limit is ~4x the estimate.
-DRAW_N = 20000
-DRAW_LAW = "bernoulli"
-DRAW_OUT = "hour_draws"   # under results/<case>/
-DRAW_MS_PER_SOLVE = 55.0
+DRAW_N = 200
+DRAW_LAWS = ["bernoulli", "mrf_cobuild_r010", "mrf_cobuild"]   # one job and output folder each when several
+DRAW_HOURS_FILE = "main_run_hours.csv"   # under data/<case>/; a .json {"hours": [...]} also works
+DRAW_OUT = "main_run"     # under results/<case>/
+DRAW_MS_PER_SOLVE = 600.0   # levfull: ~0.1-0.5 s solve + check, plus ~2.5 core-h of new-hour setup per 60,000
 DRAW_TIME = "2:00:00"
 
 # Consecutive-hour runs (HOUR_RUNS): the 5 days of data/<case>/draw_hour_runs.json (120 hours), the
@@ -254,23 +255,27 @@ def submit_hour_screen(case, depend):
 
 
 def submit_hour_draws(case, depend):
-    """One hour-draws job on a full node, then a merge of its part folders; prints the cost estimate."""
+    """One hour-draws job per law in DRAW_LAWS (each on its own full node), then one merge; prints the estimate."""
     runs = HOUR_RUNS
-    hours_file = "draw_hour_runs.json" if runs else "draw_hours.json"
+    hours_file = "draw_hour_runs.json" if runs else DRAW_HOURS_FILE
     n_draws, out, limit = (RUNS_N, RUNS_OUT, RUNS_TIME) if runs else (DRAW_N, DRAW_OUT, DRAW_TIME)
-    n_hours = len(json.loads((case.data_dir / hours_file).read_text())["hours"])
+    n_hours = len(json.loads((case.data_dir / hours_file).read_text())["hours"]) if hours_file.endswith(".json") else sum(1 for _ in open(case.data_dir / hours_file)) - 1
     solves = n_hours * n_draws
     core_h = solves * DRAW_MS_PER_SOLVE / 1000 / 3600
     wall_h = core_h / CPUS + (RUNS_CHECK_H if runs else 0.0)
-    print(f"  hour draws: {n_hours} hours x {n_draws} draws = {solves} solves, ~{core_h:.1f} core-h "
-          f"= ~{wall_h:.2f} h on {CPUS} cores (limit {limit})")
-    args = ["--n-draws", str(n_draws), "--law", DRAW_LAW, "--workers", str(CPUS),
-            "--hours-file", hours_file, "--out", f"results/{case.name}/{out}"]
-    if runs:
-        args += ["--draw-pool", str(DRAW_N)]
-    job = sbatch(f"draws-{case.name}", "src.sweeps.hour_draws", case, limit,
-                 depend=depend, args=args)
-    submit_merge(case, job, out)
+    print(f"  hour draws: {n_hours} hours x {n_draws} draws = {solves} solves per law, "
+          f"~{core_h:.1f} core-h = ~{wall_h:.2f} h on {CPUS} cores (limit {limit}), "
+          f"{len(DRAW_LAWS)} laws on {len(DRAW_LAWS)} nodes")
+    jobs = []
+    for law in DRAW_LAWS:
+        law_out = f"{out}/{law}" if len(DRAW_LAWS) > 1 else out
+        args = ["--n-draws", str(n_draws), "--law", law, "--workers", str(CPUS),
+                "--hours-file", hours_file, "--out", f"results/{case.name}/{law_out}"]
+        if runs:
+            args += ["--draw-pool", str(DRAW_N)]
+        jobs.append(sbatch(f"draws-{law}-{case.name}", "src.sweeps.hour_draws", case, limit,
+                           depend=depend, args=args))
+    submit_merge(case, ":".join(jobs), out)
 
 
 def submit_target(case, depend):
