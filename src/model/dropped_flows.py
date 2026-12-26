@@ -123,8 +123,11 @@ class DroppedFlowCheck:
             out[lo:hi] = (shift * -c_scalars[None, lo:hi]).T
         return out
 
-    def violations(self, m):
+    def violations(self, m, every=False):
         """(contingency, worst branch, |post-outage flow| pu, limit pu) per violation.
+
+        With `every`, one entry per overloaded (contingency, branch) pair instead of the
+        worst branch per contingency.
 
         An empty result proves the model's solution also solves the problem carrying every
         dropped contingency: constraints satisfied at an optimum cannot move it.
@@ -143,6 +146,11 @@ class DroppedFlowCheck:
             over[np.arange(len(idx)), self.out_idx[idx]] = 0.0
             np.abs(over, out=over)
             over -= self.limits[None, :]
+            if every:
+                for j, b in zip(*np.nonzero(over[:len(idx)] > TOL)):
+                    found.append((self.names[idx[j]], self.branches[b],
+                                  float(over[j, b] + self.limits[b]), float(self.limits[b])))
+                continue
             worst = over.argmax(axis=1)
             for j in np.flatnonzero(over[np.arange(len(idx)), worst] > TOL):
                 b = worst[j]

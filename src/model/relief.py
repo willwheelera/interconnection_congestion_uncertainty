@@ -19,12 +19,23 @@ than one flat VOLL is what makes mu spread over a range instead of pinning at a 
 level -- see notes/ercot_price_formation.md.
 """
 
+import re
+
 from egret.data.model_data import ModelData
+
+from src.paths import REPO_ROOT
 
 # The relief set's other value: a relief generator at every load bus, rather than at the
 # buses of an explicit set.  A named value and not None, so None stays free to mean
 # "unspecified" wherever a relief set is passed down.
 ALL_LOAD_BUSES = "all"
+
+
+# Curtailable wind and solar offer at a negative price: foregone production tax credit
+# plus REC value (ERCOT wind offers are commonly -$20 to -$40/MWh).
+RENEWABLE_OFFER = -25.0
+GENFUEL_GROUP = {"wind": "Wind", "solar": "Solar"}
+BASE_CASE_M = REPO_ROOT / "texas_model" / "ACTIVSg2000" / "case_ACTIVSg2000.m"
 
 
 def linear_cost(marginal: float) -> dict:
@@ -145,3 +156,26 @@ def scale_renewables_by_snapshot(md: ModelData, cf: dict[str, float] | None) -> 
         group = gen.get("fuel_group")
         if group in cf:
             gen["p_max"] *= cf[group]
+
+
+def tag_base_renewables(md: ModelData) -> None:
+    """Tag base wind and solar generators with their fuel_group from the .m `genfuel` list.
+
+    Generator keys '1'..'N' follow the row order of the .m generator table.
+    """
+    text = BASE_CASE_M.read_text()
+    start = text.index("mpc.genfuel")
+    fuels = re.findall(r"'(\w+)';", text[start:text.index("};", start)])
+    gens = md.data["elements"]["generator"]
+    assert len(fuels) == len(gens)
+    for gen, fuel in zip(gens.values(), fuels):
+        if fuel in GENFUEL_GROUP:
+            gen["fuel_group"] = GENFUEL_GROUP[fuel]
+
+
+def make_renewables_curtailable(md: ModelData) -> None:
+    """Set p_min = 0 and a linear offer of RENEWABLE_OFFER on every Wind or Solar generator."""
+    for gen in md.data["elements"]["generator"].values():
+        if gen.get("fuel_group") in GENFUEL_GROUP.values():
+            gen["p_min"] = 0.0
+            gen["p_cost"] = linear_cost(RENEWABLE_OFFER)

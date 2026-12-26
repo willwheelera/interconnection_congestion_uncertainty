@@ -20,13 +20,26 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 
 ## Ready to submit
 
+### levfull rerun under the curtailable-renewables model: hour screen, hour selection, main run (cluster, 3 steps)
+- **Why:** base wind/solar are now derated by the hourly capacity factor and curtailable at -$25/MWh (`Recipe.curtailable_renewables`, set for levfull and lev20g); all earlier levfull hourly results are stale (67% of the annual average sat at the $3,500 cap). Old results stay for comparison; the chain writes `_v2` outputs.
+- **Contingency set:** no re-screen. The hour screen and the draw jobs check every dropped contingency against each solution and add violators (check-union-augment), so a set built under the old model is made exact under the new one at run time; the cluster's relief set and `screened.json` are reused.
+- **Step 1, hour screen** (8 builds, 8,734 hours; settings now HOUR_SCREEN=True, HOUR_DRAWS=False, out `hour_screen_2025_full_v2`): `git pull && uv run python -m src.sweeps.submit_cluster` on the cluster. Prep is skipped (files present); screen job then merge.
+- **Step 2, select hours** (login node, after the merge finishes; reads merged parquet): `uv run python -m src.sweeps.select_hours --screen results/activsg2000_v12_levfull/hour_screen_2025_full_v2 --n 300 --uniform-share 0.1 --seed 20260101 --out data/activsg2000_v12_levfull/main_run_hours_v2.csv`
+- **Step 3, main run** (edit settings to HOUR_SCREEN=False, HOUR_DRAWS=True; DRAW_HOURS_FILE=main_run_hours_v2.csv, DRAW_OUT=main_run_v2, laws bernoulli, mrf_cobuild_r010, mrf_cobuild already set; 200 draws per law per hour, seed 20250101): `uv run python -m src.sweeps.submit_cluster`. Three 40-core jobs in parallel, 2 h limit, then one merge.
+- **Estimate:** step 1 about 73 core-h, ~2.7 h on 40 cores (limit 4 h; old run: same). Step 3: old run took 417 s wall per law, 16,000-16,750 core-s (4.5 core-h) per law, 60,000 solves; expect under 0.5 h wall. Total about 3.5 node-hours of 40 cores for step 1, 3 x 0.5 for step 3.
+- **Output:** `results/activsg2000_v12_levfull/hour_screen_2025_full_v2/`, `data/activsg2000_v12_levfull/main_run_hours_v2.csv`, `results/activsg2000_v12_levfull/main_run_v2/<law>/` (mu_cache, solve_cache, timing_cache, draws.npy, meta.json, run_summary.json).
+- **Copy back:** `rsync -av --exclude='part_*' --include='*/' --include='*.parquet' --include='*.json' --include='*.csv' --include='*.npy' --exclude='*' wwheele1@login.vacc.uvm.edu:pcm_congestion_sensitivity/results/activsg2000_v12_levfull/hour_screen_2025_full_v2/ results/activsg2000_v12_levfull/hour_screen_2025_full_v2/` and the same for `main_run_v2/`; `scp` the selection CSV (or rsync data/activsg2000_v12_levfull/main_run_hours_v2.csv).
+- **Dry run (local, 2 hours, 2 builds):** screen, merge, select_hours and hour_draws hand off correctly; on 2025-12-17 03:00 the no-queue build has 15 of 24 duals at the cap (old: 26 of 33), bernoulli draw builds 0 at cap.
+- **Status:** waiting: user to submit.
+
+
 ### levfull sampling run, mrf_cobuild at coupling 2.0 (strong case)
 - **Why:** no stored levfull mrf_cobuild run exists (only bernoulli), so the strong case cannot yet be compared with the realistic one on the full queue.
 - **Size:** 160 rounds x 256 = 40,960 draws, same as the r010 run (<= 0.8 h sampling, 40 cores); writes mcmc/mrf_cobuild, snapdual/ and lam/.
 - **Command:** on the cluster `git pull` on branch `cobuild-r010`, then `uv run python -m src.sweeps.submit_cluster` (settings now CASES=[levfull], SAMPLE_LAWS=['mrf_cobuild']; prep is skipped if last night's prep files are there).
 - **Status:** ready 2026-12-18; the earlier 27 h estimate was the old time-budget sizing.
 
-## Ready to submit (cluster)
+## Done (cluster)
 
 ### levfull main run: 300 hours x 200 builds x 3 laws (cluster)
 - **What:** 300 importance-sampled 2025 hours (`data/activsg2000_v12_levfull/main_run_hours.csv`: hour, pi, HT weight 1/pi, score; scores from all 8 screen builds, uniform share 0.10, seed 20260101, Poisson draw, 8,722 screened hours after dropping 2025-04-17 00-05 and 2025-12-18 01-06) x 200 common builds per law x laws bernoulli, mrf_cobuild_r010, mrf_cobuild (coupling 2.0). 60,000 solves per law, 180,000 in all. Same 200 builds at every hour within a law (seed 20250101).
@@ -34,7 +47,7 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 - **Output:** `results/activsg2000_v12_levfull/main_run/<law>/` with mu_cache (signed mu), solve_cache (lam, load shed; LMPs rebuilt with lmp_reconstruct), timing_cache (per hour, build: setup_s, solve_s, check_s), draws.npy, meta.json, run_summary.json (start/end, wall_s, workers, node list, SLURM ids, solves, total_core_s).
 - **Estimate:** local 2 hours x 20 builds on 8 workers: 40 solves in 20 s wall including contingency redo from a borrowed screened list; per-solve median 0.08 s, mean 0.33 s, solve + check mean 0.84 s on 5 solves per worker. Planning 0.6 core-s per solve incl. new-hour setup: 10 core-h per law, ~0.25 h on 40 cores (0.4 h with slowdown); three laws in parallel on three nodes.
 - **Copy back:** `rsync -av --exclude='part_*' --include='*/' --include='*.parquet' --include='*.json' --include='*.csv' --include='*.npy' --exclude='*' wwheele1@login.vacc.uvm.edu:pcm_congestion_sensitivity/results/activsg2000_v12_levfull/main_run/ results/activsg2000_v12_levfull/main_run/`
-- **Status:** ready 2026-12-22; not submitted.
+- **Status:** done 2026-12-22 on the cluster; synced to `results/activsg2000_v12_levfull/main_run/`.
 
 ### levfull full-year hour screen (2025, 8,734 hours x 8 build outcomes) (cluster)
 - **Purpose:** per-hour price scores on the 195-project queue, to choose hours by importance sampling.
@@ -42,7 +55,7 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 - **Command:** `uv run python -m src.sweeps.hour_screen --case activsg2000_v12_levfull --months 01 02 03 04 05 06 07 08 09 10 11 12 --configs none,all,draw:bernoulli:1,draw:bernoulli:2,draw:bernoulli:3,draw:mrf_cobuild_r010:1,draw:mrf_cobuild_r010:2,draw:mrf_cobuild_r010:3 --workers 40 --out results/activsg2000_v12_levfull/hour_screen_2025_full`; on the cluster `git pull` on cobuild-r010, then `uv run python -m src.sweeps.submit_cluster` (settings submit relief+screen prep if absent, the screen, and the merge).
 - **Estimate:** local 4 hours x 8 builds took ~40 core-s per hour including new-hour contingency checking; planning 30 core-s per hour -> ~73 core-h, ~2.7 h on 40 cores (full-node slowdown included); time limit 4 h. Prep job (relief + screen) up to 1 h if the cluster lacks the files. Resumable by chunk.
 - **Copy back:** `rsync -av --exclude='part_*' --include='*/' --include='*.parquet' --include='*.json' --include='*.csv' --exclude='*' wwheele1@login.vacc.uvm.edu:pcm_congestion_sensitivity/results/activsg2000_v12_levfull/hour_screen_2025_full/ results/activsg2000_v12_levfull/hour_screen_2025_full/`
-- **Status:** ready 2026-12-21; not submitted.
+- **Status:** done on the cluster; synced to `results/activsg2000_v12_levfull/hour_screen_2025_full/`.
 
 ### lev20g full-year hour screen (2025, 8,734 hours × 7 build outcomes)
 - **Purpose:** find every hour and constraint with high congestion, to choose and weight the hours kept (see discussion log 2026-12-18).
@@ -61,3 +74,14 @@ Jobs of 30 minutes or more. Start off-hours (weekdays 5pm-9am, weekends) unless 
 - **Estimate:** ~0.19 h on 40 cores (3.7 core-h at 55 core-ms plus contingency checking on new hours); time limit 25 min.
 - **Output:** `results/activsg2000_v12_lev20g/hour_draws_runs/` (own screened set seeded from draw_contingencies.json).
 - **Status:** done 2026-12-21; synced (120 hours x 2,000 draws, draws match the 50-hour job); analysis running.
+
+## UC vs dispatch with relief, 10-27 and 12-17
+- **Why:** check that the Aug 18 agreement (Δ mu corr 0.94, slope 0.93) holds on a median day and on Dec 17, where agreement without relief was poor.
+- **Command:** `OMP_NUM_THREADS=1 uv run python -m src.sweeps.uc_vs_dispatch --days 2025-10-27,2025-12-17 --n-builds 10 --workers 3 --out results/activsg2000_v12_levfull/uc_vs_dispatch_relief --relief-from results/activsg2000_v12_levfull/uc_vs_dispatch`, then `uv run python -m src.sweeps.uc_vs_dispatch_compare --sub uc_vs_dispatch_relief`
+- **Size:** 22 tasks, 3 workers (about 7 GB each), about 60-75 min. Start off-hours (after 17:00).
+- **Status:** done 2026-12-23 22:15 (45 min). Δmu corr 0.94/0.99/0.87 (08-18/10-27/12-17), slopes 0.92/0.85/1.00; 12-17 levels corr 0.58 and ΔLMP corr 0.29 disagree; 77 "terminating with monitored violations" warnings not yet attributed.
+
+## UC vs dispatch rerun, 200 violations per iteration (08-18, 10-27, 12-17)
+- **Why:** the earlier UC solves used EGRET's default of 5 violations per iteration, which can stop the contingency loop early; fixed in src/sweeps/uc_vs_dispatch.py:176 (Dec 17 no-build UC: 460 s -> 151 s).
+- **Out:** results/activsg2000_v12_levfull/uc_vs_dispatch_v200 (old results kept).
+- **Status:** done 2026-12-24 09:22 (71 min). Little change: Δmu corr 0.95/0.98/0.81; 12-17 ΔLMP corr 0.29->0.47, slope 0.30->0.75; 12-17 level corr still 0.58.

@@ -68,8 +68,8 @@ SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "1:00:00"     # relief selection and screening together
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
-HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
-HOUR_DRAWS = True         # submit only the hour-draws job (src.sweeps.hour_draws)
+HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_DRAWS = False        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False          # True prints the sbatch commands instead of submitting
@@ -96,7 +96,7 @@ MERGE_CPUS = 4            # merge jobs stream one part at a time
 HOUR_MONTHS = [f"{m:02d}" for m in range(1, 13)]
 HOUR_CONFIGS = ("none,all,draw:bernoulli:1,draw:bernoulli:2,draw:bernoulli:3,"
                 "draw:mrf_cobuild_r010:1,draw:mrf_cobuild_r010:2,draw:mrf_cobuild_r010:3")
-HOUR_OUT = "hour_screen_2025_full"   # under results/<case>/
+HOUR_OUT = "hour_screen_2025_full_v2"   # curtailable-renewables model; under results/<case>/
 HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7 h at 40 workers, +50%
 
 # Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
@@ -105,8 +105,8 @@ HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7
 # contingency list (measured 44 locally, 55 as planned); the limit is ~4x the estimate.
 DRAW_N = 200
 DRAW_LAWS = ["bernoulli", "mrf_cobuild_r010", "mrf_cobuild"]   # one job and output folder each when several
-DRAW_HOURS_FILE = "main_run_hours.csv"   # under data/<case>/; a .json {"hours": [...]} also works
-DRAW_OUT = "main_run"     # under results/<case>/
+DRAW_HOURS_FILE = "main_run_hours_v2.csv"   # under data/<case>/; a .json {"hours": [...]} also works
+DRAW_OUT = "main_run_v2"     # under results/<case>/
 DRAW_MS_PER_SOLVE = 600.0   # levfull: ~0.1-0.5 s solve + check, plus ~2.5 core-h of new-hour setup per 60,000
 DRAW_TIME = "2:00:00"
 

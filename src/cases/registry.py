@@ -28,6 +28,7 @@ or legacy file (the network, or a pre-convention name).
 """
 
 import json
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -64,6 +65,7 @@ class Recipe:
     ordc_blocks: int = 8                # relief piecewise blocks
     shadow_price_cap: float = 3500.0    # soft-limit mu cap ($/MWh)
     slack_cost: float = 9000.0          # EGRET system-wide slack, above the shed curve
+    curtailable_renewables: bool = False   # base wind/solar curtailable, derated by hourly CF
 
 
 SCDCOPF_RECIPE = Recipe()
@@ -293,7 +295,7 @@ def _texas(name, one_mu, case_file, **paths) -> Case:
                        "snapshots": _TX_SNAPSHOTS, **paths})
 
 
-def _leveraged(tag, ngen=20, sample_only=False) -> Case:
+def _leveraged(tag, ngen=20, sample_only=False, curtailable=False) -> Case:
     """One activsg2000_original_v12 variant differing only in which queue sits on top.
 
     Same network, fleet, and snapshots as v12, so the sweeps compare directly.  The
@@ -308,6 +310,7 @@ def _leveraged(tag, ngen=20, sample_only=False) -> Case:
     name = f"activsg2000_v12_{tag}"
     return Case(name=name, model="scdcopf", ngen=ngen,
                 ingest="long", parallel="snapshot", one_mu=None, sample_only=sample_only,
+                recipe=dataclasses.replace(SCDCOPF_RECIPE, curtailable_renewables=curtailable),
                 paths={"case": DATA / "activsg2000.json", "snapshots": _TX_SNAPSHOTS})
 
 
@@ -362,12 +365,12 @@ CASES: dict[str, Case] = {
     # Battery 95 / Gas 24).  2^195 is unenumerable, so this case is sampled by MCMC under
     # a coupled MRF nominal law (sampling.mcmc_sweep), never swept -- sample_only guards
     # the 1<<ngen enumeration paths against it.
-    "activsg2000_v12_levfull": _leveraged("levfull", ngen=195, sample_only=True),
+    "activsg2000_v12_levfull": _leveraged("levfull", ngen=195, sample_only=True, curtailable=True),
 
     # A 20-project queue cut from levfull as four whole fuel x county groups (selected by
     # cases.select_group_subset), so it is enumerable (2^20) yet keeps levfull's groups.  The
     # groups are stored in its queue.json and read by candidate_groups.
-    "activsg2000_v12_lev20g": _leveraged("lev20g"),
+    "activsg2000_v12_lev20g": _leveraged("lev20g", curtailable=True),
 
     # Incumbent-fleet IEEE queue testbeds: the network's own generators stay online and
     # a queue is added on top, under the same recipe as Texas so the five cases are

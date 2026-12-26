@@ -36,6 +36,7 @@ from egret.models.scopf import create_scopf_model
 from src.model.dropped_flows import DroppedFlowCheck
 from src.model.enforce_contingencies import ContingencyEnforcer
 from src.model.relief import (add_lostload_generators_ordc, add_queue_generators,
+                          make_renewables_curtailable, tag_base_renewables,
                           scale_loads_by_zone, scale_renewables_by_snapshot,
                           set_emergency_factor)
 from src.model.soft_limits import enable_soft_limits
@@ -184,7 +185,11 @@ def build_persistent(case, snapshot=None, screened=True, threads=0,
 
     md = ModelData.read(str(case.solve_file(screened)))
     set_emergency_factor(md, recipe.emergency_factor)
+    if recipe.curtailable_renewables:
+        tag_base_renewables(md)
     add_queue_generators(md, candidates, [1] * len(candidates))
+    if recipe.curtailable_renewables:
+        make_renewables_curtailable(md)
     scale_loads_by_zone(md, (snapshot or {}).get("zone_scales"))
     scale_renewables_by_snapshot(md, cf or None)
     add_lostload_generators_ordc(md, recipe.ordc_min, recipe.ordc_max, recipe.ordc_blocks,
