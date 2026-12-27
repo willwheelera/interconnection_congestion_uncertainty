@@ -44,3 +44,14 @@ def test_select_hours_disjoint_weights():
     assert out[out.stratum == "a_load"].hour.isin(df.load.nlargest(10).index).all()
     assert out[out.stratum == "d_random"].stratum_size.iloc[0] == 370
     assert abs(out.weight.sum() - 1.0) < 1e-12
+
+
+def test_select_hours_incomplete_screen_fails():
+    import pandas as pd
+    import pytest
+    from src.sweeps.select_hours import check_complete
+    hrs = pd.date_range("2025-01-01", periods=3, freq="h")
+    full = pd.DataFrame({"hour": list(hrs) * 2, "config": ["a"] * 3 + ["b"] * 3})
+    check_complete(full, hrs, ["a", "b"])
+    with pytest.raises(SystemExit):
+        check_complete(full.iloc[:-1], hrs, ["a", "b"])

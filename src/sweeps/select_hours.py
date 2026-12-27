@@ -13,12 +13,14 @@ Usage:
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from src.sweeps.analyze_hour_screen import exclusion_mask
+from src.sweeps.hour_screen import load_hours
 from src.sweeps.hour_sampling_check import dense_mu
 from src.sweeps.hour_sampling_holdout import hour_scores, mixed_probs
 
@@ -33,9 +35,21 @@ def choose(hours, score, n, share, seed):
                          "weight": 1.0 / pi[take], "score": score[take]})
 
 
-def screen_scores(d, exclude):
+def check_complete(sol, expected_hours, labels):
+    """Raise unless sol (columns hour, config) has every expected hour for every config label."""
+    have = set(zip(pd.to_datetime(sol["hour"]), sol["config"]))
+    missing = [(h, c) for h in pd.to_datetime(expected_hours) for c in labels if (h, c) not in have]
+    if missing:
+        raise SystemExit(f"incomplete screen: {len(missing)} of {len(expected_hours) * len(labels)} "
+                         f"(hour, config) solves missing, first {missing[0]}")
+
+
+def screen_scores(d, exclude, months=None):
     """(hours, score) from the screen folder, bad-data ranges dropped before scoring."""
     sol = pd.read_parquet(d / "solve_cache.parquet", columns=["hour", "config"])
+    if months is not None:
+        expected = [x["timestamp"] for x in load_hours(months)]
+        check_complete(sol, expected, json.loads((d / "configs.json").read_text()))
     hours = np.sort(sol["hour"].unique())
     hours = hours[~exclusion_mask(hours, exclude)]
     configs = list(sol["config"].unique())
@@ -52,9 +66,11 @@ def main():
     ap.add_argument("--uniform-share", type=float, required=True)
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--months", nargs="+", default=[f"{m:02d}" for m in range(1, 13)],
+                    help="months the screen was given; every hour x config must be present")
     ap.add_argument("--exclude", nargs="*", default=EXCLUDE)
     a = ap.parse_args()
-    hours, score = screen_scores(Path(a.screen), a.exclude)
+    hours, score = screen_scores(Path(a.screen), a.exclude, a.months)
     out = choose(hours, score, a.n, a.uniform_share, a.seed)
     out.to_csv(a.out, index=False)
     pi = mixed_probs(score, a.n, a.uniform_share)
