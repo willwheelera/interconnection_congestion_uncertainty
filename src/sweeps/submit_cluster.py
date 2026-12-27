@@ -71,8 +71,9 @@ SCREENED = True           # solve the screened N-1 set, growing it as the sweep 
 HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
 HOUR_DRAWS = False        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
+HOUR_CHAIN = True         # with HOUR_SCREEN: one submit chains screen -> merge -> select_hours -> main-run draws
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
-DRY_RUN = False          # True prints the sbatch commands instead of submitting
+DRY_RUN = False         # True prints the sbatch commands instead of submitting
 
 # Sample-only cases (sample_only in the registry) draw from these laws by MCMC instead of
 # enumerating.  Each law is a resumable chain that self-stops at MCMC_MAX_HOURS -- set a
@@ -97,6 +98,10 @@ HOUR_MONTHS = [f"{m:02d}" for m in range(1, 13)]
 HOUR_CONFIGS = ("none,all,draw:bernoulli:1,draw:bernoulli:2,draw:bernoulli:3,"
                 "draw:mrf_cobuild_r010:1,draw:mrf_cobuild_r010:2,draw:mrf_cobuild_r010:3")
 HOUR_OUT = "hour_screen_2025_full_v2"   # curtailable-renewables model; under results/<case>/
+SELECT_N = 300           # hours selected by the chain's select_hours job (sizes the draws array)
+SELECT_ARGS = ["--n", str(SELECT_N), "--uniform-share", "0.1", "--seed", "20260101"]
+SELECT_TIME = "0:30:00"
+SELECT_CPUS = 2
 HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7 h at 40 workers, +50%
 
 # Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
@@ -251,15 +256,25 @@ def submit_hour_screen(case, depend):
             "--out", f"results/{case.name}/{HOUR_OUT}"]
     job = sbatch(f"hours-{case.name}", "src.sweeps.hour_screen", case, HOUR_TIME,
                  depend=depend, args=args)
-    submit_merge(case, job, HOUR_OUT)
+    return submit_merge(case, job, HOUR_OUT)
 
 
-def submit_hour_draws(case, depend):
+def submit_select_hours(case, depend):
+    """Select SELECT_N hours from the merged hour screen into DRAW_HOURS_FILE; returns the job id."""
+    args = ["--screen", f"results/{case.name}/{HOUR_OUT}", *SELECT_ARGS,
+            "--out", f"data/{case.name}/{DRAW_HOURS_FILE}"]
+    return sbatch(f"select-{case.name}", "src.sweeps.select_hours", case, SELECT_TIME,
+                  depend=depend, args=args, cpus=SELECT_CPUS)
+
+
+def submit_hour_draws(case, depend, n_hours=None):
     """One hour-draws job per law in DRAW_LAWS (each on its own full node), then one merge; prints the estimate."""
     runs = HOUR_RUNS
     hours_file = "draw_hour_runs.json" if runs else DRAW_HOURS_FILE
     n_draws, out, limit = (RUNS_N, RUNS_OUT, RUNS_TIME) if runs else (DRAW_N, DRAW_OUT, DRAW_TIME)
-    n_hours = len(json.loads((case.data_dir / hours_file).read_text())["hours"]) if hours_file.endswith(".json") else sum(1 for _ in open(case.data_dir / hours_file)) - 1
+    if n_hours is None:
+        path = case.data_dir / hours_file
+        n_hours = len(json.loads(path.read_text())["hours"]) if hours_file.endswith(".json") else sum(1 for _ in open(path)) - 1
     solves = n_hours * n_draws
     core_h = solves * DRAW_MS_PER_SOLVE / 1000 / 3600
     wall_h = core_h / CPUS + (RUNS_CHECK_H if runs else 0.0)
@@ -304,7 +319,10 @@ def main():
             continue
         if HOUR_SCREEN:
             print(f"  hour screen: {len(HOUR_MONTHS)} months x {HOUR_CONFIGS} -> {HOUR_OUT}")
-            submit_hour_screen(case, prepare(case))
+            merge = submit_hour_screen(case, prepare(case))
+            if HOUR_CHAIN:
+                select = submit_select_hours(case, merge)
+                submit_hour_draws(case, select, n_hours=SELECT_N)
             continue
         if case.sample_only:
             print(f"  sample-only: MCMC over {SAMPLE_LAWS}, {LINKS} links of "

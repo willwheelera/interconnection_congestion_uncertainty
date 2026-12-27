@@ -46,6 +46,7 @@ def screen_scores(d, exclude):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--case", help="accepted for the slurm template; unused")
     ap.add_argument("--screen", required=True)
     ap.add_argument("--n", type=int, required=True)
     ap.add_argument("--uniform-share", type=float, required=True)
