@@ -44,7 +44,8 @@ data/ercot/
 # Bulk downloads: too large to track and re-fetchable from their source.
 # texas_model/ercot_queue is NOT here -- it is the scraped ERCOT interconnection queue
 # that the Texas queue builders read, and it is tracked.
-texas_model/ACTIVSg2000/
+texas_model/ACTIVSg2000/*
+!texas_model/ACTIVSg2000/case_ACTIVSg2000.m
 data/Texas_EPIGRIDS/
 data/pglib-uc-master/
 data/*.zip
