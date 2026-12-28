@@ -16,14 +16,32 @@ Usage:
 """
 
 import argparse
+import time
 
 from src.cases import registry, screen_contingencies
 from src.cases.texas import select_relief_set
 
 
-def prepare(case, collect, validate, n_stress, workers, seed):
-    """Select the relief set and screen the contingencies, skipping whichever exists."""
-    if case.relief_file is None:
+def move_aside(case):
+    """Rename the case's existing relief set, contingency lists and screened case to *.bak-<time>."""
+    suffix = time.strftime(".bak-%Y%m%dT%H%M%S")
+    for path in (case.relief_path(), case.contingency_file, case.screened_file,
+                 case.data_dir / "draw_contingencies.json"):
+        if path.exists():
+            path.replace(path.with_name(path.name + suffix))
+            print(f"{case.name}: moved {path.name} -> {path.name}{suffix}")
+
+
+def prepare(case, collect, validate, n_stress, workers, seed, force=False):
+    """Select the relief set and screen the contingencies, skipping whichever exists.
+
+    `force` first moves the existing files aside so both steps run afresh.
+    """
+    if force:
+        move_aside(case)
+    if case.recipe.full_relief:
+        print(f"{case.name}: full relief at every load bus, no relief set to select")
+    elif case.relief_file is None:
         select_relief_set.select(case, collect, validate, seed, workers)
     else:
         print(f"{case.name}: relief set already at {case.relief_file.name}, skipping")
@@ -43,9 +61,11 @@ def main():
     parser.add_argument("--n-stress", type=int, default=32)
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--force", action="store_true",
+                        help="move existing relief/contingency/screened files to *.bak and redo")
     args = parser.parse_args()
     prepare(registry.get(args.case), args.collect, args.validate, args.n_stress,
-            args.workers, args.seed)
+            args.workers, args.seed, args.force)
 
 
 if __name__ == "__main__":

@@ -65,7 +65,8 @@ LINKS = 1                 # chained sweep jobs per case, each continuing the las
 # set at ~1 s a solve, spread over the node: minutes at 40 cores, and the hour is margin
 # for a smaller allocation.
 SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
-PREP_TIME = "1:00:00"     # relief selection and screening together
+PREP_TIME = "0:30:00"     # screening at full relief: ~34 configs x 8 snapshots, est. 3-5 min at 40 cores (46 s for 4 configs on 16 workers locally)
+FORCE_HOUR_PREP = True    # re-screens on every submit: moves existing inputs to *.bak-<time> first
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
 HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
@@ -102,8 +103,8 @@ SELECT_N = 300           # hours selected by the chain's select_hours job (sizes
 SELECT_ARGS = ["--n", str(SELECT_N), "--uniform-share", "0.1", "--seed", "20260101"]
 SELECT_TIME = "0:30:00"
 SELECT_CPUS = 2
-HOUR_TIME = "8:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~5.4 h at HOUR_WORKERS=20, +50%
-HOUR_WORKERS = 20       # half the cores: the 40-worker screen hit 84 GB on an 80 GB node (2026-12-28)
+HOUR_TIME = "5:00:00"   # full relief, 8 builds: ~30 core-s per hour x 1.75 (full vs 14-bus relief) -> ~3.2 h at HOUR_WORKERS=40, +50%
+HOUR_WORKERS = 40       # full relief peaks at 0.84 GB per worker (112 contingencies), ~34 GB of 80 GB
 
 # Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
 # DRAW_LAW (seed DRAW_SEED in hour_draws).  One job on one node: groups of CPUS // 4 hours at a
@@ -113,8 +114,8 @@ DRAW_N = 200
 DRAW_LAWS = ["bernoulli", "mrf_cobuild_r010", "mrf_cobuild"]   # one job and output folder each when several
 DRAW_HOURS_FILE = "main_run_hours_v2.csv"   # under data/<case>/; a .json {"hours": [...]} also works
 DRAW_OUT = "main_run_v2"     # under results/<case>/
-DRAW_MS_PER_SOLVE = 600.0   # levfull: ~0.1-0.5 s solve + check, plus ~2.5 core-h of new-hour setup per 60,000
-DRAW_TIME = "2:00:00"
+DRAW_MS_PER_SOLVE = 1050.0  # levfull full relief: 600 (14-bus relief) x 1.75 median-solve slowdown
+DRAW_TIME = "3:00:00"
 
 # Consecutive-hour runs (HOUR_RUNS): the 5 days of data/<case>/draw_hour_runs.json (120 hours), the
 # first RUNS_N of the DRAW_N-draw pool above, so draws match the 50-hour job.  Estimate: solves at
@@ -161,7 +162,7 @@ def check_inputs(case):
     screen = (case.screened_file.name if case.screened_file.exists()
               else "to be screened" if SCREENED else "full N-1 set")
     print(f"{case.name}: queue {case.candidates_file.name} "
-          f"| relief {case.relief_file.name if case.relief_file else 'to be selected'} "
+          f"| relief {'full relief' if case.recipe.full_relief else case.relief_file.name if case.relief_file else 'to be selected'} "
           f"| contingencies {screen}")
 
 
@@ -194,15 +195,19 @@ def sbatch(name, module, case, walltime, depend=None, kind="afterok", args=(), c
     return job
 
 
-def prepare(case):
+def prepare(case, force=False):
     """Submit the preparation job when the case is missing either input, else None.
+
+    `force` always submits it, with `--force` so prepare_case first moves the existing
+    relief set, contingency list and screened case to *.bak.
 
     `prepare_case` decides for itself which of the two steps to run, so this only has to
     decide whether the job is needed at all.
     """
-    if case.relief_file is not None and (case.screened_file.exists() or not SCREENED):
+    if not force and (case.recipe.full_relief or case.relief_file is not None) and (case.screened_file.exists() or not SCREENED):
         return None
-    return sbatch(f"prep-{case.name}", "src.cases.prepare_case", case, PREP_TIME)
+    return sbatch(f"prep-{case.name}", "src.cases.prepare_case", case, PREP_TIME,
+                  args=["--force"] if force else ())
 
 
 def submit_sweep(case, depend):
@@ -320,7 +325,7 @@ def main():
             continue
         if HOUR_SCREEN:
             print(f"  hour screen: {len(HOUR_MONTHS)} months x {HOUR_CONFIGS} -> {HOUR_OUT}")
-            merge = submit_hour_screen(case, prepare(case))
+            merge = submit_hour_screen(case, prepare(case, force=FORCE_HOUR_PREP))
             if HOUR_CHAIN:
                 select = submit_select_hours(case, merge)
                 submit_hour_draws(case, select, n_hours=SELECT_N)

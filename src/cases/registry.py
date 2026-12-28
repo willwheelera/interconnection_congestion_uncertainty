@@ -66,6 +66,7 @@ class Recipe:
     shadow_price_cap: float = 3500.0    # soft-limit mu cap ($/MWh)
     slack_cost: float = 9000.0          # EGRET system-wide slack, above the shed curve
     curtailable_renewables: bool = False   # base wind/solar curtailable, derated by hourly CF
+    full_relief: bool = False           # relief generator at every load bus; no selected set
 
 
 SCDCOPF_RECIPE = Recipe()
@@ -271,8 +272,8 @@ class Case:
         return self.build_p() if self.candidates_file else self.p_default
 
     def relief_buses(self) -> set | str:
-        """The buses that get ORDC relief; ALL_LOAD_BUSES until a set has been selected."""
-        if self.relief_file is None:
+        """The buses that get ORDC relief; ALL_LOAD_BUSES until a set has been selected (or full_relief)."""
+        if self.recipe.full_relief or self.relief_file is None:
             return ALL_LOAD_BUSES
         return set(json.loads(self.relief_file.read_text()))
 
@@ -295,7 +296,7 @@ def _texas(name, one_mu, case_file, **paths) -> Case:
                        "snapshots": _TX_SNAPSHOTS, **paths})
 
 
-def _leveraged(tag, ngen=20, sample_only=False, curtailable=False) -> Case:
+def _leveraged(tag, ngen=20, sample_only=False, curtailable=False, full_relief=False) -> Case:
     """One activsg2000_original_v12 variant differing only in which queue sits on top.
 
     Same network, fleet, and snapshots as v12, so the sweeps compare directly.  The
@@ -310,7 +311,8 @@ def _leveraged(tag, ngen=20, sample_only=False, curtailable=False) -> Case:
     name = f"activsg2000_v12_{tag}"
     return Case(name=name, model="scdcopf", ngen=ngen,
                 ingest="long", parallel="snapshot", one_mu=None, sample_only=sample_only,
-                recipe=dataclasses.replace(SCDCOPF_RECIPE, curtailable_renewables=curtailable),
+                recipe=dataclasses.replace(SCDCOPF_RECIPE, curtailable_renewables=curtailable,
+                                           full_relief=full_relief),
                 paths={"case": DATA / "activsg2000.json", "snapshots": _TX_SNAPSHOTS})
 
 
@@ -365,12 +367,13 @@ CASES: dict[str, Case] = {
     # Battery 95 / Gas 24).  2^195 is unenumerable, so this case is sampled by MCMC under
     # a coupled MRF nominal law (sampling.mcmc_sweep), never swept -- sample_only guards
     # the 1<<ngen enumeration paths against it.
-    "activsg2000_v12_levfull": _leveraged("levfull", ngen=195, sample_only=True, curtailable=True),
+    "activsg2000_v12_levfull": _leveraged("levfull", ngen=195, sample_only=True, curtailable=True,
+                                                full_relief=True),
 
     # A 20-project queue cut from levfull as four whole fuel x county groups (selected by
     # cases.select_group_subset), so it is enumerable (2^20) yet keeps levfull's groups.  The
     # groups are stored in its queue.json and read by candidate_groups.
-    "activsg2000_v12_lev20g": _leveraged("lev20g", curtailable=True),
+    "activsg2000_v12_lev20g": _leveraged("lev20g", curtailable=True, full_relief=True),
 
     # Incumbent-fleet IEEE queue testbeds: the network's own generators stay online and
     # a queue is added on top, under the same recipe as Texas so the five cases are
