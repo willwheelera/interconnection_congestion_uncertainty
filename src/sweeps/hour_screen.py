@@ -23,6 +23,7 @@ Usage:
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -81,12 +82,50 @@ def chunk_rows(labels, hours, per_snapshot):
     return mu_rows, solve_rows
 
 
-def solve_hours(case, target, bits, tag):
+def process_tree_rss():
+    """(live descendant processes of this one, total RSS in GB of this process plus them)."""
+    parent = {}
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            parent[int(d.name)] = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError):
+            continue
+    mine = {os.getpid()}
+    for _ in range(10):  # process tree depth is at most a few levels
+        found = {p for p, pp in parent.items() if pp in mine} - mine
+        if not found:
+            break
+        mine |= found
+    kb = 0
+    for p in mine:
+        try:
+            kb += int(next(l for l in (Path("/proc") / str(p) / "status").read_text().splitlines()
+                           if l.startswith("VmRSS")).split()[1])
+        except (OSError, StopIteration):
+            continue
+    return len(mine) - 1, kb / 1e6
+
+
+def log_memory(what, t0, target, n_ctg):
+    """One line: elapsed, contingency count, live pool workers, descendants, tree RSS (GB)."""
+    alive = sum(p.is_alive() for p in target.workers)
+    n_proc, gb = process_tree_rss()
+    print(f"  [mem] {what}: t={time.time() - t0:.0f}s ctgs={n_ctg} live_workers={alive} "
+          f"child_procs={n_proc} rss_tree={gb:.1f}GB", flush=True)
+
+
+def n_contingencies(case):
+    """Contingencies in the case's current screened record."""
+    return len(json.loads(case.contingency_file.read_text())["contingencies"])
+
+
+def solve_hours(case, target, bits, tag, t0=None):
     """Solve every config at the target's hours; grow the contingency set until it settles.
 
     Returns (per_snapshot, added contingency names)."""
+    t0 = time.time() if t0 is None else t0
     added = []
-    for _ in range(MAX_AUGMENT_ROUNDS):
+    for rnd in range(1, MAX_AUGMENT_ROUNDS + 1):
         target.discovered.clear()
         _, per_snapshot = target.evaluate_detailed(bits.tolist())
         if not target.discovered:
@@ -97,6 +136,7 @@ def solve_hours(case, target, bits, tag):
         print(f"  chunk {tag}: +{len(found)} contingencies {found} -> {n_kept} kept; redoing",
               flush=True)
         target.restart()
+        log_memory(f"chunk {tag} round {rnd} restarted", t0, target, n_kept)
     raise RuntimeError(f"chunk {tag} still finding contingencies after {MAX_AUGMENT_ROUNDS}")
 
 
@@ -119,7 +159,9 @@ def screen(case, snaps, configs, out, workers, threads):
             continue
         with evaluator.SnapshotParallel(case, case.relief_buses(), True, threads, 1,
                                         snapshots=chunk) as target:
-            per_snapshot, added = solve_hours(case, target, bits, start)
+            log_memory(f"chunk {start} started", t0, target, n_contingencies(case))
+            per_snapshot, added = solve_hours(case, target, bits, start, t0)
+            log_memory(f"chunk {start} solved", t0, target, n_contingencies(case))
         mu_rows, solve_rows = chunk_rows(labels, chunk, per_snapshot)
         pd.DataFrame(mu_rows, columns=["hour", "config", "constraint", "mu"]).astype(
             {"mu": "float32"}).to_parquet(mu_dir / part)

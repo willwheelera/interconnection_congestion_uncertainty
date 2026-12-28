@@ -102,7 +102,8 @@ SELECT_N = 300           # hours selected by the chain's select_hours job (sizes
 SELECT_ARGS = ["--n", str(SELECT_N), "--uniform-share", "0.1", "--seed", "20260101"]
 SELECT_TIME = "0:30:00"
 SELECT_CPUS = 2
-HOUR_TIME = "4:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~2.7 h at 40 workers, +50%
+HOUR_TIME = "8:00:00"   # levfull, 8 builds: ~30 core-s per hour locally -> ~5.4 h at HOUR_WORKERS=20, +50%
+HOUR_WORKERS = 20       # half the cores: the 40-worker screen hit 84 GB on an 80 GB node (2026-12-28)
 
 # Hour draws: the hours in data/<case>/draw_hours.json, each solved at the same DRAW_N draws of
 # DRAW_LAW (seed DRAW_SEED in hour_draws).  One job on one node: groups of CPUS // 4 hours at a
@@ -252,7 +253,7 @@ def submit_merge(case, depend, subdir=""):
 
 def submit_hour_screen(case, depend):
     """One hour-screen job on a full node, then a merge of its part folders."""
-    args = ["--months", *HOUR_MONTHS, "--configs", HOUR_CONFIGS, "--workers", str(CPUS),
+    args = ["--months", *HOUR_MONTHS, "--configs", HOUR_CONFIGS, "--workers", str(HOUR_WORKERS),
             "--out", f"results/{case.name}/{HOUR_OUT}"]
     job = sbatch(f"hours-{case.name}", "src.sweeps.hour_screen", case, HOUR_TIME,
                  depend=depend, args=args)
