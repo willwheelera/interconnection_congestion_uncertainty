@@ -66,7 +66,7 @@ LINKS = 1                 # chained sweep jobs per case, each continuing the las
 # for a smaller allocation.
 SWEEP_TIME = "30:00:00"   # per link; must be under the partition's cap
 PREP_TIME = "0:30:00"     # screening at full relief: ~34 configs x 8 snapshots, est. 3-5 min at 40 cores (46 s for 4 configs on 16 workers locally)
-FORCE_HOUR_PREP = True    # re-screens on every submit: moves existing inputs to *.bak-<time> first
+FORCE_HOUR_PREP = False   # True re-screens on every submit (moves inputs to *.bak-<time>), invalidating hour screens
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
 HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)

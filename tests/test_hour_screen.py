@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from src.cases import registry
@@ -55,3 +56,18 @@ def test_select_hours_incomplete_screen_fails():
     check_complete(full, hrs, ["a", "b"])
     with pytest.raises(SystemExit):
         check_complete(full.iloc[:-1], hrs, ["a", "b"])
+
+
+def test_check_stamp(tmp_path):
+    (tmp_path / "mu_cache").mkdir()
+    hour_screen.check_stamp(tmp_path, 20, ["a", "b"])
+    hour_screen.check_stamp(tmp_path, 20, ["a", "b"])
+    (tmp_path / "mu_cache" / "part_00000000.parquet").write_text("")
+    hour_screen.check_stamp(tmp_path, 20, ["a", "b", "c"])
+    with pytest.raises(RuntimeError, match="clear"):
+        hour_screen.check_stamp(tmp_path, 40, ["a", "b"])
+    with pytest.raises(RuntimeError, match="clear"):
+        hour_screen.check_stamp(tmp_path, 20, ["a", "x"])
+    (tmp_path / "run_stamp.json").unlink()
+    with pytest.raises(RuntimeError, match="no run_stamp"):
+        hour_screen.check_stamp(tmp_path, 20, ["a"])

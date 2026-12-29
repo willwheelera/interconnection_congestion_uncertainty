@@ -140,6 +140,26 @@ def solve_hours(case, target, bits, tag, t0=None):
     raise RuntimeError(f"chunk {tag} still finding contingencies after {MAX_AUGMENT_ROUNDS}")
 
 
+def check_stamp(out, workers, names):
+    """Write run_stamp.json (chunk size, starting contingency names) on a fresh folder.
+
+    With existing parts, require the same chunk size and that the stamped contingencies are all
+    still in the current set (augmentation only adds; a re-screen drops or renames some)."""
+    stamp_file = out / "run_stamp.json"
+    has_parts = any((out / "mu_cache").glob("part_*.parquet"))
+    if not stamp_file.exists():
+        if has_parts:
+            raise RuntimeError(f"{out} has parts but no run_stamp.json; clear {out} and rerun")
+        stamp_file.write_text(json.dumps({"workers": workers, "contingencies": sorted(names)}))
+        return
+    stamp = json.loads(stamp_file.read_text())
+    missing = set(stamp["contingencies"]) - set(names)
+    if has_parts and (stamp["workers"] != workers or missing):
+        raise RuntimeError(f"{out} parts were made with workers={stamp['workers']} and "
+                           f"{len(missing)} contingencies no longer in the case set; "
+                           f"clear {out} and rerun")
+
+
 def screen(case, snaps, configs, out, workers, threads):
     """Solve all hours in chunks of `workers` hours, one resumable part pair per chunk."""
     labels = list(configs)
@@ -147,6 +167,9 @@ def screen(case, snaps, configs, out, workers, threads):
     mu_dir, solve_dir = out / "mu_cache", out / "solve_cache"
     for d in (mu_dir, solve_dir):
         d.mkdir(parents=True, exist_ok=True)
+    names = [c["name"] if isinstance(c, dict) else c for c in
+             json.loads(case.contingency_file.read_text())["contingencies"]]
+    check_stamp(out, workers, names)
     (out / "configs.json").write_text(json.dumps({k: v.tolist() for k, v in configs.items()}))
     aug_file = out / "augmented.json"
     augmented = json.loads(aug_file.read_text()) if aug_file.exists() else {}
