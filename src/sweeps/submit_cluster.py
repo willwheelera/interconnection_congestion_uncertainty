@@ -69,8 +69,8 @@ PREP_TIME = "0:30:00"     # screening at full relief: ~34 configs x 8 snapshots,
 FORCE_HOUR_PREP = False   # True re-screens on every submit (moves inputs to *.bak-<time>), invalidating hour screens
 
 SCREENED = True           # solve the screened N-1 set, growing it as the sweep runs
-HOUR_SCREEN = True        # submit only the full-year hour screen (src.sweeps.hour_screen)
-HOUR_DRAWS = False        # submit only the hour-draws job (src.sweeps.hour_draws)
+HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
+HOUR_DRAWS = True        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
 HOUR_CHAIN = True         # with HOUR_SCREEN: one submit chains screen -> merge -> select_hours -> main-run draws
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
