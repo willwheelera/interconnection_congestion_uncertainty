@@ -22,6 +22,7 @@ from src.sweeps.first_look_hours import base_only_case
 from src.sweeps.series25_battery_days import pick_days
 from src.sweeps.series25_price_check import ercot_hourly
 from src.sweeps.uc_timing_check import uc_model_data
+from src.sweeps.uc_day_screen import screened_record
 from src.sweeps.uc_vs_dispatch import add_relief_to_uc, solve_uc_priced
 
 
@@ -164,14 +165,18 @@ def main() -> None:
     com = commitment_by_hour(res["on"], md.data["elements"]["generator"], len(snaps))
     lam = pd.Series(res["lam"], name="lam")
     e = ercot_hourly()[a.date].reset_index(drop=True)
+    rec = screened_record(a.date, res["mip_monitored"], res["lp_monitored"], res["rows"])
+    (out / f"{a.date}{a.tag}_screened.json").write_text(json.dumps(rec))
     summ = {"date": a.date, "battery_scale": scale, "coal_scale": a.coal_scale, "contingencies": a.contingencies,
             "n_contingencies": len(md.data["elements"]["contingency"]), "wall_s": wall, "mip_s": res["mip_s"], "lp_s": res["lp_s"], "mip_gap": res["mip_gap"],
             "mip_status": res["mip_status"], "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
             "units_min": int(com.units.min()), "units_max": int(com.units.max()),
             "lam_min": lam.min(), "lam_med": lam.median(), "lam_max": lam.max(),
             "ercot_min": e.min(), "ercot_med": e.median(), "ercot_max": e.max(), "n_capped": res["n_capped"],
-            "active_ctg_rows_per_hour": active_ctg_per_hour(res["rows"], len(snaps)), "mip_rounds": res["mip_rounds"], "mip_rows": res["mip_rows"],
-            "lp_rounds": res["lp_rounds"], "lp_rows": res["lp_rows"], "thermal_gw_min": com.thermal_gw.min(),
+            "active_ctg_rows_per_hour": active_ctg_per_hour(res["rows"], len(snaps)), "mip_rounds": res["mip_rounds"], "mip_rows_added": res["mip_rows_added"],
+            "audit": res["audit"], "n_screened_contingencies": len(rec["contingencies"]),
+            "n_screened_rows": rec["n_rows"], "n_screened_binding_rows": rec["n_binding_rows"],
+            "lp_rounds": res["lp_rounds"], "lp_rows_added": res["lp_rows_added"], "thermal_gw_min": com.thermal_gw.min(),
             "thermal_gw_max": com.thermal_gw.max(),
             "capped_rows": [(h, c, round(d)) for h, c, d in res["rows"] if abs(d) >= 0.999 * md.data["system"]["transmission_flow_violation_cost"]]}
     (out / f"{a.date}{a.tag}_summary.json").write_text(json.dumps(summ, indent=1, default=float))

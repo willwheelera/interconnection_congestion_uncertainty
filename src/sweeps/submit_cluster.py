@@ -149,7 +149,8 @@ UC_DAY_DATES = ["2025-01-15", "2025-02-19", "2025-03-19", "2025-04-16", "2025-05
 UC_DAY_GB = 12
 UC_DAY_TIME = "2:00:00"
 UC_DAY_TIMELIMIT = 3600   # MIP time limit inside the job (s); local Jan 15: 284 s wall, 5.6 GB
-UC_DAY_ARGS = ["--battery-scale", "mora", "--contingencies", "all", "--tag", "_ctg"]
+UC_DAY_TAG = "_ctg"
+UC_DAY_ARGS = ["--battery-scale", "mora", "--contingencies", "all", "--tag", UC_DAY_TAG]
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -334,11 +335,13 @@ def submit_battery_compare(case, depend):
 
 
 def submit_uc_day_ctg(case):
-    """One full-day UC job per date in UC_DAY_DATES, all N-1 contingencies enforced lazily."""
-    for date in UC_DAY_DATES:
-        sbatch(f"ucday-ctg-{date}", "src.sweeps.uc_day_run", case, UC_DAY_TIME,
-               args=["--date", date, "--timelimit", str(UC_DAY_TIMELIMIT), *UC_DAY_ARGS],
-               cpus=UC_DAY_GB // 2)
+    """One full-day UC job per date in UC_DAY_DATES, all N-1 contingencies enforced lazily, then
+    one merge job (afterany, 1 cpu) that unions the per-date screened sets into the case's screened.json."""
+    jobs = [sbatch(f"ucday-ctg-{date}", "src.sweeps.uc_day_run", case, UC_DAY_TIME,
+                   args=["--date", date, "--timelimit", str(UC_DAY_TIMELIMIT), *UC_DAY_ARGS],
+                   cpus=UC_DAY_GB // 2) for date in UC_DAY_DATES]
+    sbatch(f"ucday-screened-{case.name}", "src.cases.merge_screened", case, "0:10:00",
+           depend=":".join(jobs), kind="afterany", args=["--tag", UC_DAY_TAG, "--dates", *UC_DAY_DATES], cpus=1)
 
 
 def submit_target(case, depend):

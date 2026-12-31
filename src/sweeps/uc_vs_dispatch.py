@@ -48,6 +48,7 @@ from src.cases import registry
 from src.model.dropped_flows import TOL, DroppedFlowCheck
 from src.model.relief import GENFUEL_GROUP, RENEWABLE_OFFER, ordc_relief_curve
 from src.model.scdcopf import MAX_VIOLATIONS_PER_ITERATION, build_persistent
+from src.sweeps.uc_day_screen import audit_unmodeled, monitored_rows
 from src.sweeps.uc_timing_check import day_snapshots, uc_model_data
 
 SEED = 20251001
@@ -186,6 +187,7 @@ def solve_uc_priced(md, timelimit, fix_on=None):
     t_index = list(m.TimePeriods)
     vars_to_load = [v for t in t_index for v in m.TransmissionBlock[t].p_nw.values()]
     mip_rounds, mip_rows = enforce_uc_rows(m, md, solver, vars_to_load)
+    mip_monitored = monitored_rows(m)
     solver.load_vars()
     gm = solver._solver_model
     t1 = time.perf_counter()
@@ -203,12 +205,15 @@ def solve_uc_priced(md, timelimit, fix_on=None):
     solver.load_vars()
     solver.load_duals()
     rows, lam, lmp, buses = uc_duals(m, t_index, md.data["system"]["baseMVA"])
+    lp_monitored = monitored_rows(m)
+    audit = audit_unmodeled(m)
     n_capped = sum(abs(r[2]) >= 0.999 * md.data["system"]["transmission_flow_violation_cost"] for r in rows)
     pg = {k: pyo.value(v) for k, v in m.PowerGenerated.items()}
     batt = {k: pyo.value(m.PowerOutputStorage[k] - m.PowerInputStorage[k]) for k in m.PowerOutputStorage}
-    return {"rows": rows, "lam": lam, "lmp": lmp, "buses": buses, "on": on, "pg": pg, "batt": batt, "lp_obj": gm.ObjVal,
-            "enforce_rounds": mip_rounds + lp_rounds, "mip_rounds": mip_rounds, "mip_rows": mip_rows,
-            "lp_rounds": lp_rounds, "lp_rows": lp_rows, "n_capped": int(n_capped),
+    return {"rows": rows, "mip_monitored": mip_monitored, "lp_monitored": lp_monitored, "audit": audit,
+            "lam": lam, "lmp": lmp, "buses": buses, "on": on, "pg": pg, "batt": batt, "lp_obj": gm.ObjVal,
+            "enforce_rounds": mip_rounds + lp_rounds, "mip_rounds": mip_rounds, "mip_rows_added": mip_rows,
+            "lp_rounds": lp_rounds, "lp_rows_added": lp_rows, "n_capped": int(n_capped),
             "mip_s": t1 - t0, "lp_s": time.perf_counter() - t1, **mip}
 
 
@@ -313,7 +318,7 @@ def run_one(case_name, bits, day, tag, out, timelimit, relief_from=None):
     meta = {"tag": tag, "day": day, "n_built": int(bits.sum()), "uc_s": t1 - t0,
             "dispatch_s": t2 - t1, "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
             "rss_after_uc_gb": rss_uc, "mip_s": uc["mip_s"], "lp_s": uc["lp_s"], "n_capped": uc["n_capped"],
-            "enforce_rounds": uc["enforce_rounds"], "enforce_rows": uc["mip_rows"] + uc["lp_rows"],
+            "enforce_rounds": uc["enforce_rounds"], "enforce_rows": uc["mip_rows_added"] + uc["lp_rows_added"],
             "mip_rounds": uc["mip_rounds"], "lp_rounds": uc["lp_rounds"],
             "mip_gap": uc["mip_gap"], "mip_obj": uc["mip_obj"], "lp_obj": uc["lp_obj"],
             "dispatch_shed_mw": dp["shed"].tolist(), "n_ctg_uc": len(ctg)}
