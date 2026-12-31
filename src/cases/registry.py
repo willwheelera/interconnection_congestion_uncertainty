@@ -67,6 +67,10 @@ class Recipe:
     slack_cost: float = 9000.0          # EGRET system-wide slack, above the shed curve
     curtailable_renewables: bool = False   # base wind/solar curtailable, derated by hourly CF
     full_relief: bool = False           # relief generator at every load bus; no selected set
+    renewable_offer: float = -25.0      # curtailable wind/solar offer ($/MWh)
+    all_thermal_in_service: bool = False   # put every out-of-service non-wind/solar unit in service
+    keep_storage_out: bool = False         # series25: AUX-MWH units are never restored as generators (modeled as storage)
+    ercot_thermal_costs: bool = False   # gas/coal/dfo/nuclear costs, start-up, min up/down from ERCOT offers (by snapshot month)
 
 
 SCDCOPF_RECIPE = Recipe()
@@ -131,6 +135,11 @@ class Case:
         """The slim ORDC relief bus set, when one has been selected and validated."""
         p = self.relief_path()
         return p if Path(p).exists() else None
+
+    @property
+    def hour_snapshot_dir(self) -> Path:
+        """Directory of the per-month hourly snapshot collections (<YYYY_MM>.json)."""
+        return self.paths.get("hour_snapshots", DATA / "hour_snapshots")
 
     @property
     def snapshots_file(self) -> Path | None:
@@ -374,6 +383,16 @@ CASES: dict[str, Case] = {
     # cases.select_group_subset), so it is enumerable (2^20) yet keeps levfull's groups.  The
     # groups are stored in its queue.json and read by candidate_groups.
     "activsg2000_v12_lev20g": _leveraged("lev20g", curtailable=True, full_relief=True),
+
+    # TAMU Texas2k_series25: 2025 fleet on an extended ACTIVSg2000 network, no queue, no
+    # contingency set.  Wind/solar offered at $0 as given; its own hourly snapshots.
+    "texas2k_series25": Case(
+        name="texas2k_series25", model="scdcopf", ngen=0, ingest="long", parallel="snapshot",
+        recipe=dataclasses.replace(SCDCOPF_RECIPE, curtailable_renewables=True, full_relief=True,
+                                   renewable_offer=0.0, all_thermal_in_service=True,
+                                   keep_storage_out=True, ercot_thermal_costs=True),
+        paths={"case": DATA / "texas2k_series25.json",
+               "hour_snapshots": DATA / "texas2k_series25" / "hour_snapshots"}),
 
     # Incumbent-fleet IEEE queue testbeds: the network's own generators stay online and
     # a queue is added on top, under the same recipe as Texas so the five cases are

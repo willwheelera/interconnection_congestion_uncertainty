@@ -9,7 +9,7 @@ Username and subscription key are read from the environment:
     ERCOT_PUBLIC_API_SUBSCRIPTION_KEY
 
 Usage:
-    uv run python src/grid_data/ercot_auth.py
+    uv run python src/ercot/ercot_auth.py
 """
 
 import getpass

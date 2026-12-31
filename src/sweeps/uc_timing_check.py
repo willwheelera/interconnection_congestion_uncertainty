@@ -12,13 +12,15 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pyomo.environ as pyo
 from egret.data.model_data import ModelData
 from egret.models.unit_commitment import (create_tight_unit_commitment_model,
                                           _solve_unit_commitment, _save_uc_results)
 
 from src.cases.registry import get_case
-from src.model.relief import GENFUEL_GROUP, make_renewables_curtailable, tag_base_renewables
+from src.model.fleet import apply_fleet_recipe
+from src.model.relief import GENFUEL_GROUP, RENEWABLE_OFFER, make_renewables_curtailable, tag_base_renewables
 from src.model.scdcopf import build_persistent
 
 # class: (min_up h, min_down h, ramp fraction of p_max per hour, startup $/MW of p_max)
@@ -78,6 +80,7 @@ def uc_model_data(case, snaps, ctg_names) -> ModelData:
     """UC ModelData: case network, hourly zone-scaled loads, defaulted thermal unit data."""
     d = json.loads(Path(case.case_file).read_text())
     el, sysd = d["elements"], d["system"]
+    apply_fleet_recipe(el["generator"], case.recipe, pd.Timestamp(snaps[0]["timestamp"]).month)
     for b in el["branch"].values():
         b["rating_emergency"] = case.recipe.emergency_factor * b["rating_long_term"]
     zone = {k: v["zone"] for k, v in el["bus"].items()}
@@ -86,15 +89,22 @@ def uc_model_data(case, snaps, ctg_names) -> ModelData:
     for j, l in enumerate(el["load"].values()):
         l["p_load"] = {"data_type": "time_series", "values": list(l["p_load"] * scales[:, j])}
     gens = el["generator"]
-    c1 = np.array([g["p_cost"]["values"]["1"] for g in gens.values()])
+    c1 = np.array([g["p_cost"]["values"]["1"] if g["p_cost"]["cost_curve_type"] == "polynomial" else 0.0
+                   for g in gens.values()])
     pmin = np.array([g["p_min"] for g in gens.values()])
     pmax = np.array([g["p_max"] for g in gens.values()])
     cls = classify(c1, pmin == pmax)
     for g, k, pn, px in zip(gens.values(), cls, pmin, pmax):
         up, dn, rf, su = UC_CLASSES[("base", "mid", "peak")[k]]
         on = k < 2
+        pn_start = pn
+        if g.get("ercot_costs"):
+            on = g["initial_on"]
+            up, dn, rf, su = g["min_up_time"], g["min_down_time"], 1.0, g["startup_cost"][0][1] / px
+            pn_start = px
+        g["src_fuel"] = g.get("fuel")
         g.update(fuel="C", ramp_up_60min=max(rf * px, pn), ramp_down_60min=max(rf * px, pn),
-                 startup_capacity=pn, shutdown_capacity=pn, min_up_time=up, min_down_time=dn,
+                 startup_capacity=pn_start, shutdown_capacity=pn_start, min_up_time=up, min_down_time=dn,
                  initial_status=24 if on else -24, initial_p_output=pn if on else 0.0,
                  startup_cost=[[dn, su * px]], shutdown_cost=0.0)
         if pn == px:
@@ -107,13 +117,13 @@ def uc_model_data(case, snaps, ctg_names) -> ModelData:
     md = ModelData(d)
     if case.recipe.curtailable_renewables:
         tag_base_renewables(md)
-        derate_base_renewables_hourly(md, snaps)
+        derate_base_renewables_hourly(md, snaps, case.recipe.renewable_offer)
     return md
 
 
-def derate_base_renewables_hourly(md, snaps) -> None:
+def derate_base_renewables_hourly(md, snaps, offer: float = RENEWABLE_OFFER) -> None:
     """Make tagged base wind/solar curtailable with hourly p_max = capacity x snapshot capacity factor."""
-    make_renewables_curtailable(md)
+    make_renewables_curtailable(md, offer)
     for g in md.data["elements"]["generator"].values():
         if g.get("fuel_group") in GENFUEL_GROUP.values():
             cf = np.array([(s.get("renewable_cf") or {}).get(g["fuel_group"], 1.0) for s in snaps])

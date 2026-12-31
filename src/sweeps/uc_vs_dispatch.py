@@ -204,7 +204,9 @@ def solve_uc_priced(md, timelimit, fix_on=None):
     solver.load_duals()
     rows, lam, lmp, buses = uc_duals(m, t_index, md.data["system"]["baseMVA"])
     n_capped = sum(abs(r[2]) >= 0.999 * md.data["system"]["transmission_flow_violation_cost"] for r in rows)
-    return {"rows": rows, "lam": lam, "lmp": lmp, "buses": buses, "on": on, "lp_obj": gm.ObjVal,
+    pg = {k: pyo.value(v) for k, v in m.PowerGenerated.items()}
+    batt = {k: pyo.value(m.PowerOutputStorage[k] - m.PowerInputStorage[k]) for k in m.PowerOutputStorage}
+    return {"rows": rows, "lam": lam, "lmp": lmp, "buses": buses, "on": on, "pg": pg, "batt": batt, "lp_obj": gm.ObjVal,
             "enforce_rounds": mip_rounds + lp_rounds, "mip_rounds": mip_rounds, "mip_rows": mip_rows,
             "lp_rounds": lp_rounds, "lp_rows": lp_rows, "n_capped": int(n_capped),
             "mip_s": t1 - t0, "lp_s": time.perf_counter() - t1, **mip}

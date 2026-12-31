@@ -72,6 +72,8 @@ SCREENED = True           # solve the screened N-1 set, growing it as the sweep 
 HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
 HOUR_DRAWS = True        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
+UC_DAY_CTG = True         # submit only one full-day UC with all N-1 contingencies per UC_DAY_DATES date (src.sweeps.uc_day_run)
+BATTERY_COMPARE = False   # submit only the battery full-day vs hourly comparison (src.sweeps.battery_compare)
 HOUR_CHAIN = True         # with HOUR_SCREEN: one submit chains screen -> merge -> select_hours -> main-run draws
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
 DRY_RUN = False         # True prints the sbatch commands instead of submitting
@@ -125,6 +127,29 @@ RUNS_N = 2000
 RUNS_OUT = "hour_draws_runs"
 RUNS_CHECK_H = 0.1
 RUNS_TIME = "0:25:00"
+
+# Battery comparison (src.sweeps.battery_compare): full-day LP with batteries vs hourly solves,
+# BATTERY_DAYS x BATTERY_BUILDS builds, full contingency handling.  One process per (day, build);
+# BATTERY_WORKERS is set by memory (2 GB per core): a full day with contingencies needs
+# BATTERY_GB_PER_WORKER, so a 40-core node (80 GB) runs BATTERY_WORKERS in parallel.
+BATTERY_DAYS = "2025-05-12,2025-02-20,2025-03-06,2025-08-18,2025-10-27,2025-12-17"
+BATTERY_BUILDS = 5
+BATTERY_GB_PER_WORKER = 32
+BATTERY_WORKERS = 2
+BATTERY_TIMING_ONLY = True        # first submission: one (day, build) with full contingencies, to measure time and memory
+BATTERY_TIMING_DAY = "2025-08-18"
+BATTERY_OUT = "battery_compare"   # under results/<case>/
+BATTERY_TIME = "12:00:00"         # PLACEHOLDER: set from the timing job (30 tasks / BATTERY_WORKERS x time per task)
+
+# Full-day UC with contingencies (UC_DAY_CTG): one job per date, own node share.  Memory is set
+# through the core count (2 GB per core), as for the battery comparison.  Sized from the local
+# 2025-01-15 run (284 s, 5.6 GB, 1 Gurobi thread): 12 GB and 2 h leave margin for heavier months.
+UC_DAY_DATES = ["2025-01-15", "2025-02-19", "2025-03-19", "2025-04-16", "2025-05-14", "2025-06-18",
+                "2025-07-16", "2025-08-20", "2025-09-17", "2025-10-15", "2025-11-19", "2025-12-17"]
+UC_DAY_GB = 12
+UC_DAY_TIME = "2:00:00"
+UC_DAY_TIMELIMIT = 3600   # MIP time limit inside the job (s); local Jan 15: 284 s wall, 5.6 GB
+UC_DAY_ARGS = ["--battery-scale", "mora", "--contingencies", "all", "--tag", "_ctg"]
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -299,6 +324,23 @@ def submit_hour_draws(case, depend, n_hours=None):
     submit_merge(case, ":".join(jobs), out)
 
 
+def submit_battery_compare(case, depend):
+    """One battery-comparison job on one node; tasks run BATTERY_WORKERS at a time."""
+    days, extra = (BATTERY_TIMING_DAY, ["--limit-tasks", "1"]) if BATTERY_TIMING_ONLY else (BATTERY_DAYS, [])
+    args = ["--days", days, "--n-builds", str(BATTERY_BUILDS), "--workers", str(BATTERY_WORKERS),
+            "--out", f"results/{case.name}/{BATTERY_OUT}", *extra]
+    return sbatch(f"battery-{case.name}", "src.sweeps.battery_compare", case, BATTERY_TIME,
+                  depend=depend, args=args, cpus=BATTERY_WORKERS * BATTERY_GB_PER_WORKER // 2)
+
+
+def submit_uc_day_ctg(case):
+    """One full-day UC job per date in UC_DAY_DATES, all N-1 contingencies enforced lazily."""
+    for date in UC_DAY_DATES:
+        sbatch(f"ucday-ctg-{date}", "src.sweeps.uc_day_run", case, UC_DAY_TIME,
+               args=["--date", date, "--timelimit", str(UC_DAY_TIMELIMIT), *UC_DAY_ARGS],
+               cpus=UC_DAY_GB // 2)
+
+
 def submit_target(case, depend):
     """Reduce the sweep's per-dual cache to the scalar target every sampler reads.
 
@@ -312,6 +354,9 @@ def submit_target(case, depend):
 
 def main():
     (REPO_ROOT / "slurm").mkdir(exist_ok=True)
+    if UC_DAY_CTG:
+        submit_uc_day_ctg(registry.get("texas2k_series25"))
+        return
     for name in CASES:
         case = registry.get(name)
         check_inputs(case)
@@ -319,6 +364,9 @@ def main():
             if prepare(case) is None:
                 print("  relief set and screened contingencies already present; "
                       "nothing to prepare")
+            continue
+        if BATTERY_COMPARE:
+            submit_battery_compare(case, prepare(case))
             continue
         if HOUR_DRAWS:
             submit_hour_draws(case, prepare(case))

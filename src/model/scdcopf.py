@@ -24,6 +24,7 @@ import json
 import logging
 from pathlib import Path
 
+import pandas as pd
 import pyomo.environ as pyo
 import egret.common.lazy_ptdf_utils as lpu
 from egret.common.solver_interface import _solve_model
@@ -35,6 +36,8 @@ from egret.models.scopf import create_scopf_model
 
 from src.model.dropped_flows import DroppedFlowCheck
 from src.model.enforce_contingencies import ContingencyEnforcer
+from src.model.battery import add_battery_generators, mode_range
+from src.model.fleet import apply_fleet_recipe
 from src.model.relief import (add_lostload_generators_ordc, add_queue_generators,
                           make_renewables_curtailable, tag_base_renewables,
                           scale_loads_by_zone, scale_renewables_by_snapshot,
@@ -98,6 +101,8 @@ class PersistentModel:
         self.names = list(cap_pu)
         self.base_mva = base_mva
         self.screened = screened             # contingency names actually in the model
+        self.pinned = {}                     # generator name -> output (pu) held fixed (diagnostics)
+        self.bipolar = {}                    # battery generator -> (lo, hi) fractions of capacity (lo < 0: may charge)
         self._check = None                   # DroppedFlowCheck, built on first audit
         # Every solve ends through this: EGRET's lazy loop can return with contingency
         # constraints unchecked, and no result leaves here on a dispatch it has not held.
@@ -111,7 +116,14 @@ class PersistentModel:
     def solve(self, config) -> dict[str, float]:
         """Apply a configuration via candidate bounds, warm re-solve, enforce, return mu."""
         for on, name in zip(config, self.names):
-            self.m.pg[name].setub(self.cap_pu[name] if on else 0.0)
+            lo, hi = self.bipolar.get(name, (None, 1.0))
+            self.m.pg[name].setub(hi * self.cap_pu[name] if on else 0.0)
+            if lo is not None:
+                self.m.pg[name].setlb(lo * self.cap_pu[name] if on else 0.0)
+            self.solver.update_var(self.m.pg[name])
+        for name, val in self.pinned.items():
+            self.m.pg[name].setlb(val)
+            self.m.pg[name].setub(val)
             self.solver.update_var(self.m.pg[name])
         _solve_model(self.m, self.solver, solver_tee=False, return_solver=True,
                      set_instance=False)
@@ -120,6 +132,14 @@ class PersistentModel:
         self.signed_mu = extract_signed_mu(self.m, self.base_mva)
         self.lam = energy_price(self.m, self.base_mva)
         return {k: abs(v) for k, v in self.signed_mu.items()}
+
+    def battery_mw(self, ids) -> list[float]:
+        """Net output (MW, negative = charging) of each battery id at the last solve."""
+        return [self.m.pg[f"queue_{i}"].value * self.base_mva for i in ids]
+
+    def objective(self) -> float:
+        """Value of the active objective at the last solve."""
+        return float(pyo.value(next(self.m.component_data_objects(pyo.Objective, active=True))))
 
     def load_shed(self) -> float:
         """System-wide fallback shed at the current solution (MW)."""
@@ -167,7 +187,7 @@ def build_audit_ptdf(md, full_case) -> VirtualPTDFMatrix:
 
 
 def build_persistent(case, snapshot=None, screened=True, threads=0,
-                     *, relief_buses) -> PersistentModel:
+                     *, relief_buses, batteries=None, battery_modes=None) -> PersistentModel:
     """Build the case's SCDCOPF once with every candidate present, ready for warm re-solves.
 
     `snapshot` is one record from the case's snapshot collection (zone load scales and
@@ -178,18 +198,25 @@ def build_persistent(case, snapshot=None, screened=True, threads=0,
     `relief_buses` has no default: it is `case.relief_buses()` for every caller except
     `cases.texas.select_relief_set`, which exists to choose that set and so passes the set
     it is testing (or `relief.ALL_LOAD_BUSES` for the full-relief baseline).
+
+    `batteries` is None (a Battery candidate is a free 0..capacity generator) or {candidate id:
+    v $/MWh}: those batteries become bipolar resources priced by v (see model.battery).
+    `battery_modes` optionally restricts each to its full-day mode {id: +1 discharge, -1 charge, 0 idle}.
     """
     recipe = case.recipe
     cf = (snapshot or {}).get("renewable_cf") or {}
-    candidates = case.candidates()
+    candidates = case.candidates() if case.candidates_file else []
 
     md = ModelData.read(str(case.solve_file(screened)))
     set_emergency_factor(md, recipe.emergency_factor)
+    month = pd.Timestamp(snapshot["timestamp"]).month if recipe.ercot_thermal_costs else None
+    apply_fleet_recipe(md.data["elements"]["generator"], recipe, month)
     if recipe.curtailable_renewables:
         tag_base_renewables(md)
     add_queue_generators(md, candidates, [1] * len(candidates))
+    add_battery_generators(md, candidates, batteries or {}, battery_modes or {})
     if recipe.curtailable_renewables:
-        make_renewables_curtailable(md)
+        make_renewables_curtailable(md, recipe.renewable_offer)
     scale_loads_by_zone(md, (snapshot or {}).get("zone_scales"))
     scale_renewables_by_snapshot(md, cf or None)
     add_lostload_generators_ordc(md, recipe.ordc_min, recipe.ordc_max, recipe.ordc_blocks,
@@ -209,8 +236,10 @@ def build_persistent(case, snapshot=None, screened=True, threads=0,
 
     cap_pu = {f"queue_{c['id']}": cf.get(c["fuel"], 1.0) * c["capacity_mw"] / base_mva
               for c in candidates}
-    return PersistentModel(m, md_scaled, solver, cap_pu, base_mva,
-                           set(md.data["elements"]["contingency"]))
+    pm = PersistentModel(m, md_scaled, solver, cap_pu, base_mva,
+                         set(md.data["elements"]["contingency"]))
+    pm.bipolar = {f"queue_{i}": mode_range((battery_modes or {}).get(i)) for i in (batteries or {})}
+    return pm
 
 
 def scalar_target(mus: dict[str, float]) -> float:

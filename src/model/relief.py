@@ -161,8 +161,11 @@ def scale_renewables_by_snapshot(md: ModelData, cf: dict[str, float] | None) -> 
 def tag_base_renewables(md: ModelData) -> None:
     """Tag base wind and solar generators with their fuel_group from the .m `genfuel` list.
 
-    Generator keys '1'..'N' follow the row order of the .m generator table.
+    Generator keys '1'..'N' follow the row order of the .m generator table.  A case whose
+    generators already carry `fuel_group` (written at conversion) is left as is.
     """
+    if any("fuel_group" in g for g in md.data["elements"]["generator"].values()):
+        return
     text = BASE_CASE_M.read_text()
     start = text.index("mpc.genfuel")
     fuels = re.findall(r"'(\w+)';", text[start:text.index("};", start)])
@@ -173,9 +176,9 @@ def tag_base_renewables(md: ModelData) -> None:
             gen["fuel_group"] = GENFUEL_GROUP[fuel]
 
 
-def make_renewables_curtailable(md: ModelData) -> None:
-    """Set p_min = 0 and a linear offer of RENEWABLE_OFFER on every Wind or Solar generator."""
+def make_renewables_curtailable(md: ModelData, offer: float = RENEWABLE_OFFER) -> None:
+    """Set p_min = 0 and a linear offer of `offer` $/MWh on every Wind or Solar generator."""
     for gen in md.data["elements"]["generator"].values():
         if gen.get("fuel_group") in GENFUEL_GROUP.values():
             gen["p_min"] = 0.0
-            gen["p_cost"] = linear_cost(RENEWABLE_OFFER)
+            gen["p_cost"] = linear_cost(offer)
