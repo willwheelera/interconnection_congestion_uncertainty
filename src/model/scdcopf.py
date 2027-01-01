@@ -41,7 +41,7 @@ from src.model.fleet import apply_fleet_recipe
 from src.model.relief import (add_lostload_generators_ordc, add_queue_generators,
                           make_renewables_curtailable, tag_base_renewables,
                           scale_loads_by_zone, scale_renewables_by_snapshot,
-                          set_emergency_factor)
+                          set_emergency_factor, load_wind_regions, wind_unit_cf)
 from src.model.soft_limits import enable_soft_limits
 
 # EGRET calls `quicksum(..., linear=True)` when it declares a thermal limit, and Pyomo
@@ -167,19 +167,19 @@ class PersistentModel:
         return self._check.violations(self.m)
 
 
-def build_audit_ptdf(md, full_case) -> VirtualPTDFMatrix:
+def build_audit_ptdf(md, full_case, extra: dict | None = None) -> VirtualPTDFMatrix:
     """Full-contingency PTDF on `md`'s topology, whatever contingencies `md` carries.
 
     Reuses md's branches and buses -- so passing a solve model's scaled ModelData gives
     identical ratings and ordering -- but attaches the *complete* contingency set, so
     post-outage flows can be computed for the contingencies a screened case omits.
     PTDF is pure topology, so an unscaled case read straight from JSON works too when
-    only the shift factors are wanted.
+    only the shift factors are wanted.  `extra` = further {name: contingency} entries added to the set (the file's definition wins on a shared name).
     """
     branches = dict(md.elements(element_type="branch"))
     buses = dict(md.elements(element_type="bus"))
     ref = md.data["system"]["reference_bus"]
-    full = json.loads(Path(full_case).read_text())["elements"]["contingency"]
+    full = {**(extra or {}), **json.loads(Path(full_case).read_text())["elements"]["contingency"]}
     return VirtualPTDFMatrix(branches, buses, ref, BasePointType.FLATSTART,
                              lpu.populate_default_ptdf_options(None),
                              branches_keys=tuple(branches), buses_keys=tuple(buses),
@@ -187,7 +187,7 @@ def build_audit_ptdf(md, full_case) -> VirtualPTDFMatrix:
 
 
 def build_persistent(case, snapshot=None, screened=True, threads=0,
-                     *, relief_buses, batteries=None, battery_modes=None) -> PersistentModel:
+                     *, relief_buses, batteries=None, battery_modes=None, edit_generators=None, keep_contingencies=None) -> PersistentModel:
     """Build the case's SCDCOPF once with every candidate present, ready for warm re-solves.
 
     `snapshot` is one record from the case's snapshot collection (zone load scales and
@@ -202,15 +202,22 @@ def build_persistent(case, snapshot=None, screened=True, threads=0,
     `batteries` is None (a Battery candidate is a free 0..capacity generator) or {candidate id:
     v $/MWh}: those batteries become bipolar resources priced by v (see model.battery).
     `battery_modes` optionally restricts each to its full-day mode {id: +1 discharge, -1 charge, 0 idle}.
+    `edit_generators` is None or a function called on the generator dict right after the fleet recipe (in place).
+    `keep_contingencies` is None or the contingency names kept in the model (others are dropped).
     """
     recipe = case.recipe
     cf = (snapshot or {}).get("renewable_cf") or {}
     candidates = case.candidates() if case.candidates_file else []
 
     md = ModelData.read(str(case.solve_file(screened)))
+    if keep_contingencies is not None:
+        ctg = md.data["elements"]["contingency"]
+        md.data["elements"]["contingency"] = {k: ctg[k] for k in keep_contingencies}
     set_emergency_factor(md, recipe.emergency_factor)
     month = pd.Timestamp(snapshot["timestamp"]).month if recipe.ercot_thermal_costs else None
     apply_fleet_recipe(md.data["elements"]["generator"], recipe, month)
+    if edit_generators:
+        edit_generators(md.data["elements"]["generator"])
     if recipe.curtailable_renewables:
         tag_base_renewables(md)
     add_queue_generators(md, candidates, [1] * len(candidates))
@@ -218,7 +225,7 @@ def build_persistent(case, snapshot=None, screened=True, threads=0,
     if recipe.curtailable_renewables:
         make_renewables_curtailable(md, recipe.renewable_offer)
     scale_loads_by_zone(md, (snapshot or {}).get("zone_scales"))
-    scale_renewables_by_snapshot(md, cf or None)
+    scale_renewables_by_snapshot(md, cf or None, wind_unit_cf(snapshot, load_wind_regions(case)))
     add_lostload_generators_ordc(md, recipe.ordc_min, recipe.ordc_max, recipe.ordc_blocks,
                                  buses=relief_buses)
 

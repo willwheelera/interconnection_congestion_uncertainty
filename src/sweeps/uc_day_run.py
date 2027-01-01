@@ -15,8 +15,9 @@ import pandas as pd
 
 from src.cases.registry import DATA, get_case
 from src.cases.texas.convert_model import build_contingencies
-from src.cases.texas.series25_batteries import battery_keys
+from src.cases.texas.series25_batteries import battery_keys, mora_scale_factor
 from src.model.relief import GENFUEL_GROUP
+from src.model.reserves import quick_start_units, requirement_mw
 from src.sweeps.battery_day import storage_element
 from src.sweeps.first_look_hours import base_only_case
 from src.sweeps.series25_battery_days import pick_days
@@ -55,13 +56,6 @@ def uc_day_model(case, snaps, battery_scale: float = 1.0, coal_scale: str = "non
             assert g["p_cost"]["values"].pop("3", 0.0) == 0.0
     add_relief_to_uc(md, case)
     return md, keys
-
-
-def mora_scale_factor(case, month: int) -> float:
-    """MORA operational storage MW of `month` (data/ercot/mora_storage_2025.csv) over the total pmax (MW) of the case's MWH units."""
-    mora = pd.read_csv(DATA / "ercot" / "mora_storage_2025.csv").set_index("month").storage_mw
-    gens = json.loads(case.paths["case"].read_text())["elements"]["generator"]
-    return float(mora[month] / sum(gens[k]["p_max"] for k in battery_keys(gens)))
 
 
 def coal_scale_factor(gens, date: str) -> float:
@@ -137,6 +131,21 @@ def unit_tables(md, res, T) -> tuple[pd.DataFrame, dict]:
     return df, info
 
 
+def batt_table(md, res) -> pd.DataFrame:
+    """Per storage element and period t (EGRET 1..T): bus, charge_mw, discharge_mw, soc_mwh of the priced LP."""
+    base = md.data["system"]["baseMVA"]
+    stor = md.data["elements"]["storage"]
+    df = pd.DataFrame([(s, t, base * res["batt_in"][s, t], base * v, res["soc"][s, t] * stor[s]["energy_capacity"]) for (s, t), v in res["batt_out"].items()],
+                      columns=["storage", "t", "charge_mw", "discharge_mw", "soc_mwh"])
+    df.insert(1, "bus", df.storage.map(lambda s: stor[s]["bus"]))
+    return df
+
+
+def lmp_table(res) -> pd.DataFrame:
+    """EGRET bus LMPs ($/MWh) of the priced LP: one row per hour 0..T-1, one float32 column per bus."""
+    return pd.DataFrame(np.asarray(res["lmp"], dtype=np.float32), columns=res["buses"])
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--case", required=True)
@@ -148,6 +157,8 @@ def main() -> None:
                    help="ercot-day: scale coal units so the fleet pmax equals the day's maximum ERCOT online coal HSL")
     p.add_argument("--contingencies", default="none",
                    help="none | all (every non-bridge N-1 branch outage, enforced lazily) | JSON file of branch names")
+    p.add_argument("--reserves", choices=["none", "ercot"], default="none",
+                   help="ercot: hourly up-reserve requirement from ERCOT's DAM AS plan (src/model/reserves.py)")
     p.add_argument("--tag", default="", help="suffix of output file names, e.g. _B")
     a = p.parse_args()
     t0 = time.perf_counter()
@@ -160,14 +171,20 @@ def main() -> None:
     md, keys = uc_day_model(case, snaps, scale, a.coal_scale, a.date, a.contingencies)
     print(f"model built {time.perf_counter() - t0:.0f}s, {len(md.data['elements']['generator'])} generators, "
           f"{len(keys)} batteries", flush=True)
-    res = solve_uc_priced(md, a.timelimit)
+    reserves = None
+    if a.reserves == "ercot":
+        quick = quick_start_units(md.data["elements"]["generator"])
+        reserves = (*requirement_mw(a.date, len(snaps)), quick)
+        print(f"reserves: {len(quick)} quick-start units, {sum(md.data['elements']['generator'][k]['p_max'] for k in quick):.0f} MW", flush=True)
+    res = solve_uc_priced(md, a.timelimit, reserves=reserves)
     wall = time.perf_counter() - t0
     com = commitment_by_hour(res["on"], md.data["elements"]["generator"], len(snaps))
     lam = pd.Series(res["lam"], name="lam")
     e = ercot_hourly()[a.date].reset_index(drop=True)
     rec = screened_record(a.date, res["mip_monitored"], res["lp_monitored"], res["rows"])
     (out / f"{a.date}{a.tag}_screened.json").write_text(json.dumps(rec))
-    summ = {"date": a.date, "battery_scale": scale, "coal_scale": a.coal_scale, "contingencies": a.contingencies,
+    summ = {"date": a.date, "battery_scale": scale, "coal_scale": a.coal_scale, "contingencies": a.contingencies, "reserves": a.reserves,
+            "reserve_slack_max_mw": None if res["reserves"] is None else {"online": res["reserves"].slack_online_mw.max(), "total": res["reserves"].slack_total_mw.max()},
             "n_contingencies": len(md.data["elements"]["contingency"]), "wall_s": wall, "mip_s": res["mip_s"], "lp_s": res["lp_s"], "mip_gap": res["mip_gap"],
             "mip_status": res["mip_status"], "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
             "units_min": int(com.units.min()), "units_max": int(com.units.max()),
@@ -183,6 +200,10 @@ def main() -> None:
     supply_by_hour(md, res, len(snaps)).to_csv(out / f"{a.date}{a.tag}_supply.csv", index_label="hour")
     ud, info = unit_tables(md, res, len(snaps))
     ud.to_csv(out / f"{a.date}{a.tag}_unit_commit.csv", index=False)
+    batt_table(md, res).to_csv(out / f"{a.date}{a.tag}_batt.csv", index=False)
+    if res["reserves"] is not None:
+        res["reserves"].to_csv(out / f"{a.date}{a.tag}_reserves.csv", index_label="hour")
+    lmp_table(res).to_parquet(out / f"{a.date}{a.tag}_lmp.parquet")
     (out / f"{a.date}{a.tag}_unit_curves.json").write_text(json.dumps(info, default=float))
     pd.DataFrame({"lam": lam, "ercot": e, **com}).to_csv(out / f"{a.date}{a.tag}_lam_commit.csv", index_label="hour")
     print(json.dumps(summ, default=float), flush=True)

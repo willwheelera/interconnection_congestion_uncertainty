@@ -20,7 +20,8 @@ from egret.models.unit_commitment import (create_tight_unit_commitment_model,
 
 from src.cases.registry import get_case
 from src.model.fleet import apply_fleet_recipe
-from src.model.relief import GENFUEL_GROUP, RENEWABLE_OFFER, make_renewables_curtailable, tag_base_renewables
+from src.model.relief import (GENFUEL_GROUP, RENEWABLE_OFFER, load_wind_regions, make_renewables_curtailable,
+                             tag_base_renewables, wind_unit_cf)
 from src.model.scdcopf import build_persistent
 
 # class: (min_up h, min_down h, ramp fraction of p_max per hour, startup $/MW of p_max)
@@ -117,16 +118,17 @@ def uc_model_data(case, snaps, ctg_names) -> ModelData:
     md = ModelData(d)
     if case.recipe.curtailable_renewables:
         tag_base_renewables(md)
-        derate_base_renewables_hourly(md, snaps, case.recipe.renewable_offer)
+        derate_base_renewables_hourly(md, snaps, case.recipe.renewable_offer, load_wind_regions(case))
     return md
 
 
-def derate_base_renewables_hourly(md, snaps, offer: float = RENEWABLE_OFFER) -> None:
-    """Make tagged base wind/solar curtailable with hourly p_max = capacity x snapshot capacity factor."""
+def derate_base_renewables_hourly(md, snaps, offer: float = RENEWABLE_OFFER, region_map: dict | None = None) -> None:
+    """Make tagged base wind/solar curtailable with hourly p_max = capacity x snapshot capacity factor (wind: its region's, with region_map)."""
     make_renewables_curtailable(md, offer)
-    for g in md.data["elements"]["generator"].values():
+    unit_cfs = [wind_unit_cf(s, region_map) for s in snaps]
+    for k, g in md.data["elements"]["generator"].items():
         if g.get("fuel_group") in GENFUEL_GROUP.values():
-            cf = np.array([(s.get("renewable_cf") or {}).get(g["fuel_group"], 1.0) for s in snaps])
+            cf = np.array([u.get(k, (s.get("renewable_cf") or {}).get(g["fuel_group"], 1.0)) for s, u in zip(snaps, unit_cfs)])
             cap = g["p_max"]
             g["p_max"] = {"data_type": "time_series", "values": (cap * cf).tolist()}
             g.update(ramp_up_60min=cap, ramp_down_60min=cap, startup_capacity=0.0,

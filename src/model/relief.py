@@ -19,6 +19,7 @@ than one flat VOLL is what makes mu spread over a range instead of pinning at a 
 level -- see notes/ercot_price_formation.md.
 """
 
+import json
 import re
 
 from egret.data.model_data import ModelData
@@ -144,18 +145,40 @@ def scale_loads_by_zone(md: ModelData, zone_scales: dict[str, float] | None) -> 
         load["p_load"] *= zone_scales[buses[load["bus"]]["zone"]]
 
 
-def scale_renewables_by_snapshot(md: ModelData, cf: dict[str, float] | None) -> None:
+def wind_unit_cf(snapshot: dict | None, region_map: dict[str, str] | None) -> dict[str, float]:
+    """Wind capacity factor per generator key: the snapshot's wind_region_cf of the unit's region.
+
+    {} without a region map or if the snapshot sets wind_region_cf to None (a scalar wind source overrides the regions);
+    KeyError if there is a map and the snapshot has no wind_region_cf key.
+    """
+    if not region_map:
+        return {}
+    rcf = snapshot["wind_region_cf"]
+    if rcf is None:
+        return {}
+    return {k: rcf[r] for k, r in region_map.items()}
+
+
+def load_wind_regions(case) -> dict[str, str] | None:
+    """The case's {generator key: wind region} map, or None if the case has no regional wind."""
+    f = case.data_dir / "wind_regions.json"
+    return json.loads(f.read_text()) if case.recipe.regional_wind else None
+
+
+def scale_renewables_by_snapshot(md: ModelData, cf: dict[str, float] | None, unit_cf: dict[str, float] | None = None) -> None:
     """Derate tagged renewable generators to the snapshot's per-fuel capacity factor.
 
     Acts only on generators carrying a `fuel_group` listed in `cf`, so untagged base
     units and non-listed fuels (e.g. storage) are left alone.
+    A generator key in `unit_cf` (see wind_unit_cf) uses that factor instead of its fuel's.
     """
     if cf is None:
         return
-    for gen in md.data["elements"]["generator"].values():
+    unit_cf = unit_cf or {}
+    for k, gen in md.data["elements"]["generator"].items():
         group = gen.get("fuel_group")
         if group in cf:
-            gen["p_max"] *= cf[group]
+            gen["p_max"] *= unit_cf.get(k, cf[group])
 
 
 def tag_base_renewables(md: ModelData) -> None:

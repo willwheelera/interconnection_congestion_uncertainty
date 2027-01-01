@@ -46,6 +46,7 @@ from egret.model_library.unit_commitment.uc_utils import SlackType
 
 from src.cases import registry
 from src.model.dropped_flows import TOL, DroppedFlowCheck
+from src.model.reserves import add_reserves, reserve_table
 from src.model.relief import GENFUEL_GROUP, RENEWABLE_OFFER, ordc_relief_curve
 from src.model.scdcopf import MAX_VIOLATIONS_PER_ITERATION, build_persistent
 from src.sweeps.uc_day_screen import audit_unmodeled, monitored_rows
@@ -171,13 +172,18 @@ def uc_duals(m, t_index, base_mva):
     return rows, np.array(lam), np.array(lmps), list(b._PTDF.buses_keys)
 
 
-def solve_uc_priced(md, timelimit, fix_on=None):
+def solve_uc_priced(md, timelimit, fix_on=None, reserves=None):
     """MIP with enforced base and contingency rows, then fixed binaries and an enforced LP for duals.
 
-    fix_on: optional {(generator, period): 0/1}; UnitOn of those units is fixed before the MIP."""
+    fix_on: optional {(generator, period): 0/1}; UnitOn of those units is fixed before the MIP.
+    reserves: optional (online_mw (T,), total_mw (T,), quick-start generator names), see src.model.reserves; result["reserves"] is the hourly table."""
     t0 = time.perf_counter()
+    if reserves is not None:
+        md.data["system"]["reserve_requirement"] = {"data_type": "time_series", "values": [0.0] * len(md.data["system"]["time_keys"])}
     m = create_tight_unit_commitment_model(md, slack_type=SlackType.TRANSMISSION_LIMITS)
     m._ptdf_options["max_violations_per_iteration"] = MAX_VIOLATIONS_PER_ITERATION
+    if reserves is not None:
+        add_reserves(m, md, *reserves)
     for key, v in m.UnitOn.items():
         if fix_on is not None and key in fix_on:
             v.fix(fix_on[key])
@@ -206,14 +212,18 @@ def solve_uc_priced(md, timelimit, fix_on=None):
     solver.load_duals()
     rows, lam, lmp, buses = uc_duals(m, t_index, md.data["system"]["baseMVA"])
     lp_monitored = monitored_rows(m)
-    audit = audit_unmodeled(m)
+    audit = audit_unmodeled(m) if md.data["elements"]["contingency"] else None   # the audit needs at least one contingency
     n_capped = sum(abs(r[2]) >= 0.999 * md.data["system"]["transmission_flow_violation_cost"] for r in rows)
     pg = {k: pyo.value(v) for k, v in m.PowerGenerated.items()}
     batt = {k: pyo.value(m.PowerOutputStorage[k] - m.PowerInputStorage[k]) for k in m.PowerOutputStorage}
-    return {"rows": rows, "mip_monitored": mip_monitored, "lp_monitored": lp_monitored, "audit": audit,
+    batt_out = {k: pyo.value(v) for k, v in m.PowerOutputStorage.items()}
+    batt_in = {k: pyo.value(v) for k, v in m.PowerInputStorage.items()}
+    soc = {k: pyo.value(v) for k, v in m.SocStorage.items()}
+    return {"batt_out": batt_out, "batt_in": batt_in, "soc": soc, "rows": rows, "mip_monitored": mip_monitored, "lp_monitored": lp_monitored, "audit": audit,
             "lam": lam, "lmp": lmp, "buses": buses, "on": on, "pg": pg, "batt": batt, "lp_obj": gm.ObjVal,
             "enforce_rounds": mip_rounds + lp_rounds, "mip_rounds": mip_rounds, "mip_rows_added": mip_rows,
             "lp_rounds": lp_rounds, "lp_rows_added": lp_rows, "n_capped": int(n_capped),
+            "reserves": reserve_table(m, md) if reserves is not None else None,
             "mip_s": t1 - t0, "lp_s": time.perf_counter() - t1, **mip}
 
 

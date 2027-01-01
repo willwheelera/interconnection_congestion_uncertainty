@@ -69,6 +69,9 @@ class Recipe:
     full_relief: bool = False           # relief generator at every load bus; no selected set
     renewable_offer: float = -25.0      # curtailable wind/solar offer ($/MWh)
     all_thermal_in_service: bool = False   # put every out-of-service non-wind/solar unit in service
+    all_wind_in_service: bool = False      # put every out-of-service wind unit in service
+    wind_total_source: str = "cophsl"      # snapshot system wind MW: cophsl (COP HSL) or hsl (real-time HSL), columns wind_<src>_systemwide
+    regional_wind: bool = False            # snapshots carry a wind CF per ERCOT wind region (data_dir/wind_regions.json)
     keep_storage_out: bool = False         # series25: AUX-MWH units are never restored as generators (modeled as storage)
     ercot_thermal_costs: bool = False   # gas/coal/dfo/nuclear costs, start-up, min up/down from ERCOT offers (by snapshot month)
 
@@ -389,7 +392,7 @@ CASES: dict[str, Case] = {
     "texas2k_series25": Case(
         name="texas2k_series25", model="scdcopf", ngen=0, ingest="long", parallel="snapshot",
         recipe=dataclasses.replace(SCDCOPF_RECIPE, curtailable_renewables=True, full_relief=True,
-                                   renewable_offer=0.0, all_thermal_in_service=True,
+                                   renewable_offer=0.0, all_thermal_in_service=True, all_wind_in_service=True, regional_wind=True, wind_total_source="hsl",
                                    keep_storage_out=True, ercot_thermal_costs=True),
         paths={"case": DATA / "texas2k_series25.json",
                "hour_snapshots": DATA / "texas2k_series25" / "hour_snapshots"}),

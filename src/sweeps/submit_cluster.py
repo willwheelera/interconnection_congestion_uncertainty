@@ -72,11 +72,12 @@ SCREENED = True           # solve the screened N-1 set, growing it as the sweep 
 HOUR_SCREEN = False       # submit only the full-year hour screen (src.sweeps.hour_screen)
 HOUR_DRAWS = True        # submit only the hour-draws job (src.sweeps.hour_draws)
 HOUR_RUNS = False         # with HOUR_DRAWS: the consecutive-hour runs job instead of the 50 hours
-UC_DAY_CTG = True         # submit only one full-day UC with all N-1 contingencies per UC_DAY_DATES date (src.sweeps.uc_day_run)
+UC_DAY_CTG = True         # submit only one full-day UC with all N-1 contingencies per UC_DAY_DATES date (src.sweeps.uc_day_run), then the merge job
+UC_DAY_RESERVES = False  # submit only the same full-day UC plus ERCOT reserves for UC_DAY_RESERVE_DATES (no merge job)
 BATTERY_COMPARE = False   # submit only the battery full-day vs hourly comparison (src.sweeps.battery_compare)
 HOUR_CHAIN = True         # with HOUR_SCREEN: one submit chains screen -> merge -> select_hours -> main-run draws
 PREP_ONLY = False         # submit only relief selection + screening, not the sweep
-DRY_RUN = False         # True prints the sbatch commands instead of submitting
+DRY_RUN = False        # True prints the sbatch commands instead of submitting
 
 # Sample-only cases (sample_only in the registry) draw from these laws by MCMC instead of
 # enumerating.  Each law is a resumable chain that self-stops at MCMC_MAX_HOURS -- set a
@@ -149,8 +150,14 @@ UC_DAY_DATES = ["2025-01-15", "2025-02-19", "2025-03-19", "2025-04-16", "2025-05
 UC_DAY_GB = 12
 UC_DAY_TIME = "2:00:00"
 UC_DAY_TIMELIMIT = 3600   # MIP time limit inside the job (s); local Jan 15: 284 s wall, 5.6 GB
-UC_DAY_TAG = "_ctg"
+UC_DAY_TAG = "_ctgw"      # rerun with regional wind capacity factors and the 121-unit MORA-scaled battery fleet
 UC_DAY_ARGS = ["--battery-scale", "mora", "--contingencies", "all", "--tag", UC_DAY_TAG]
+
+# Reserve test (UC_DAY_RESERVES): same runs plus the ERCOT ancillary service requirement; needs the AS plan CSV.
+UC_DAY_RESERVE_DATES = ["2025-01-15", "2025-02-19"]
+UC_DAY_RESERVE_TAG = "_ctgr"
+UC_DAY_RESERVE_TIME = "3:00:00"
+AS_PLAN_CSV = REPO_ROOT / "data" / "ercot" / "as_plan" / "as_plan_2025.csv"
 
 # TEST replaces the enumeration with one short job over a few hundred random
 # configurations, written to results/<case>_random/.  Run it once on a new cluster:
@@ -344,6 +351,18 @@ def submit_uc_day_ctg(case):
            depend=":".join(jobs), kind="afterany", args=["--tag", UC_DAY_TAG, "--dates", *UC_DAY_DATES], cpus=1)
 
 
+def submit_uc_day_reserves(case):
+    """One full-day UC job per date in UC_DAY_RESERVE_DATES with --reserves ercot; no merge job, so
+    screened.json is not overwritten."""
+    if not AS_PLAN_CSV.exists():
+        raise FileNotFoundError(f"{AS_PLAN_CSV} is missing; fetch the ERCOT AS plan first")
+    args = ["--battery-scale", "mora", "--contingencies", "all", "--reserves", "ercot",
+            "--tag", UC_DAY_RESERVE_TAG]
+    for date in UC_DAY_RESERVE_DATES:
+        sbatch(f"ucday-res-{date}", "src.sweeps.uc_day_run", case, UC_DAY_RESERVE_TIME,
+               args=["--date", date, "--timelimit", str(UC_DAY_TIMELIMIT), *args], cpus=UC_DAY_GB // 2)
+
+
 def submit_target(case, depend):
     """Reduce the sweep's per-dual cache to the scalar target every sampler reads.
 
@@ -357,8 +376,11 @@ def submit_target(case, depend):
 
 def main():
     (REPO_ROOT / "slurm").mkdir(exist_ok=True)
-    if UC_DAY_CTG:
-        submit_uc_day_ctg(registry.get("texas2k_series25"))
+    if UC_DAY_CTG or UC_DAY_RESERVES:
+        if UC_DAY_CTG:
+            submit_uc_day_ctg(registry.get("texas2k_series25"))
+        if UC_DAY_RESERVES:
+            submit_uc_day_reserves(registry.get("texas2k_series25"))
         return
     for name in CASES:
         case = registry.get(name)
